@@ -570,6 +570,37 @@ class ExpIntTest(unittest.TestCase):
     self.assertEqual(sign(t_big - t_small), 1)
     self.assertEqual(sign(t_small - t_big), -1)
 
+  def test_normalize_cancels_base_factor_from_denom(self):
+    # Regression test for 4x3_exception.pb:{15,76,87}:
+    # ExpTerm.normalize() absorbs factors of `base` from `coef` into `exponent`
+    # (2 * 2^10 -> 2^11), so ExpInt.normalize() must also cancel `base` from `denom`
+    # when it divides `const` and every term (including ConstInt exponents).
+    from NatExpr import ConstInt
+
+    e1 = Exp_Int.ExpInt([Exp_Int.ExpTerm(2, 1, ConstInt(11))], 6, 2)
+    self.assertEqual(e1.denom, 1)
+    self.assertEqual(e1.const, 3)
+    self.assertEqual(e1.terms[0].exponent, 10)
+
+    # Nested tower from 4x3_exception.pb:15:
+    # 2^((4 + 2^((6 + 2^((6 + 2^11)/2))/2))/2) vs 2^(4 + 2^(2 + 2^(2 + 2^10)))
+    # The first simplifies to 2^(2 + 2^(2 + 2^(2 + 2^10))), which is 1/4 of the second.
+    nested = Exp_Int.ExpInt(
+      [
+        Exp_Int.ExpTerm(
+          2,
+          1,
+          Exp_Int.ExpInt([Exp_Int.ExpTerm(2, 1, Exp_Int.ExpInt([Exp_Int.ExpTerm(2, 1, ConstInt(11))], 6, 2))], 6, 2),
+        )
+      ],
+      4,
+      2,
+    )
+    direct = 4 + exp_int(2, 2 + exp_int(2, 2 + exp_int(2, 10)))
+    self.assertEqual(nested.denom, 1)
+    self.assertEqual(sign(exp_int(2, nested) - exp_int(2, direct)), -1)
+    self.assertEqual(sign(exp_int(2, direct) - exp_int(2, nested)), 1)
+
 
 if __name__ == "__main__":
   unittest.main()

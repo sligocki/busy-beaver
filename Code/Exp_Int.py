@@ -571,6 +571,27 @@ def normalize_terms(terms):
   return new_terms
 
 
+def _exp_ge_2(exp) -> bool:
+  """Return True if `exp` is guaranteed >= 2 (so `exp - 1 >= 1` stays a valid positive exponent)."""
+  if is_const(exp):
+    v = try_eval(exp)
+    if v is not None:
+      return v >= 2
+    return getattr(exp, "sign", 0) > 0
+  if isinstance(exp, ExpInt):
+    mv = exp.min_val()
+    if isinstance(mv, int):
+      return mv >= 2
+    if isinstance(mv, ExpInt) and mv.is_const and mv.sign > 0:
+      v = try_eval(mv)
+      return v is None or v >= 2
+    return False
+  if isinstance(exp, Expression):
+    mv = min_val(exp)
+    return isinstance(mv, int) and mv >= 2
+  return False
+
+
 class ExpInt(NatExpr):
   """An integer represented by a formula: `(a1 b^n1 + a2 b^n2 + ... + c) / d`"""
 
@@ -691,13 +712,13 @@ class ExpInt(NatExpr):
     self.denom = denom
 
     self.normalize()
-    self.depth = max(term.depth for term in terms)
+    self.depth = max(term.depth for term in self.terms)
     if self.depth > MAX_DEPTH:
       raise ExpIntGaveUp(f"Too many layers of ExpInt: {self.depth}")
 
     self.eval()
 
-    bases = frozenset(term.base for term in terms)
+    bases = frozenset(term.base for term in self.terms)
     self.bases = bases
     self.base = next(iter(bases)) if len(bases) == 1 else None
 
@@ -723,6 +744,28 @@ class ExpInt(NatExpr):
       self.denom //= common
       self.terms = [term.div_int(common) for term in self.terms]
     assert self.denom > 0, self
+
+    # Also cancel factors of term.base absorbed into exponents by ExpTerm.normalize()
+    # (e.g. (6 + 2^11)/2 -> 3 + 2^10).
+    if self.denom > 1 and self.terms:
+      const_denom_gcd = abs(gcd(self.const, self.denom))
+      while const_denom_gcd > 1:
+        divided = False
+        for base in {term.base for term in self.terms}:
+          if const_denom_gcd % base == 0 and all(
+            term.coef % base == 0 or (term.base == base and _exp_ge_2(term.exponent)) for term in self.terms
+          ):
+            self.const //= base
+            self.denom //= base
+            self.terms = [
+              term.div_int(base) if term.coef % base == 0 else ExpTerm(term.base, term.coef, term.exponent - 1)
+              for term in self.terms
+            ]
+            const_denom_gcd //= base
+            divided = True
+            break
+        if not divided:
+          break
 
   def __int__(self) -> int:
     val = try_eval(self)
