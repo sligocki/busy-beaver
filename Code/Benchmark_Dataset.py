@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import csv
 from dataclasses import dataclass
 import json
@@ -39,6 +40,7 @@ from Benchmark import (
   load_dataset,
   load_truth,
   run_single_tm,
+  scores_consistent,
 )
 import Green
 import IO
@@ -909,15 +911,210 @@ def upsert_suite_entries(ds_path: Path, new_entries: list[dict[str, Any]]) -> in
   return len(existing)
 
 
+def _suite_entry_from_result(
+  truth_rec: dict[str, Any],
+  res: dict[str, Any],
+  max_loops: int,
+  tape_limit: int,
+) -> dict[str, Any]:
+  """Build a suite entry dict from a truth record and its simulation result."""
+  target_max_span_bi: list[int] | None = None
+  if res["status"] == "unknown":
+    span_bi = res.get("max_span", {}).get("bi")
+    if span_bi and span_bi[0]:
+      target_max_span_bi = list(span_bi[0])
+  return {
+    "tm": truth_rec["tm"],
+    "name": truth_rec["name"],
+    "max_loops": max_loops,
+    "tape_limit": tape_limit,
+    "baseline_status": res["status"],
+    "baseline_reason": res["reason"],
+    "baseline_max_level": res.get("max_rule_level", 0),
+    "baseline_loops": res["total_loops"],
+    "baseline_sim_time_us": res["sim_time_us"],
+    "target_max_span_bi": target_max_span_bi,
+  }
+
+
+def _refresh_worker(args_tuple: tuple[dict[str, Any], dict[str, Any], float]) -> dict[str, Any]:
+  run_input, config_dict, time_limit_sec = args_tuple
+  return run_single_tm(run_input, config_dict, undecided_mode="full", time_limit_sec=time_limit_sec)
+
+
+def refresh_truth(
+  truth_path: Path = TRUTH_FILE,
+  jobs: int = 1,
+  time_limit_sec: float = 5.0,
+  update_full: bool = False,
+  datasets_dir: Path = DATASETS_DIR,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, Any]]:
+  """Re-run all TMs in truth.jsonl (unprofiled, in parallel) to refresh simulator stats.
+
+  Safety invariants:
+  - Never flips known 'halt' <-> 'inf' ground truth or overwrites inconsistent halt scores
+    (records an error and leaves that TM's truth record untouched).
+  - Upgrades 'holdout' -> 'halt'/'inf' when newly decided.
+  - Never downgrades known 'halt'/'inf' category to 'holdout'.
+  - Optionally rebuilds full.jsonl directly from the refreshed unprofiled run.
+
+  Returns (updated_truth_by_tm, results_by_tm, stats).
+  """
+  truth_by_tm = load_truth(truth_path)
+  if not truth_by_tm:
+    raise FileNotFoundError(f"Truth file is empty or missing: {truth_path}")
+
+  ref_config = CONFIG_PRESETS["default"].to_dict()
+  ordered_tms = list(truth_by_tm.keys())
+  tasks: list[tuple[dict[str, Any], dict[str, Any], float]] = []
+  for tm_str in ordered_tms:
+    rec = truth_by_tm[tm_str]
+    max_loops, tape_limit = compute_suite_budget(rec, "full")
+    run_input = {
+      **rec,
+      "max_loops": max_loops,
+      "tape_limit": tape_limit,
+      "target_max_span_bi": None,
+    }
+    tasks.append((run_input, ref_config, time_limit_sec))
+
+  print(f"Refreshing {len(ordered_tms)} truth records with 'default' config (jobs={jobs})...")
+  t0 = time.time()
+  results_by_idx: dict[int, dict[str, Any]] = {}
+  if jobs <= 1:
+    for i, task in enumerate(tasks):
+      results_by_idx[i] = _refresh_worker(task)
+      if (i + 1) % max(1, len(tasks) // 10) == 0:
+        print(f"  Refreshed {i + 1}/{len(tasks)} ({time.time() - t0:.1f}s)")
+  else:
+    with ProcessPoolExecutor(max_workers=jobs) as pool:
+      fut_to_idx = {pool.submit(_refresh_worker, task): i for i, task in enumerate(tasks)}
+      done = 0
+      for fut in as_completed(fut_to_idx):
+        idx = fut_to_idx[fut]
+        results_by_idx[idx] = fut.result()
+        done += 1
+        if done % max(1, len(tasks) // 10) == 0:
+          print(f"  Refreshed {done}/{len(tasks)} ({time.time() - t0:.1f}s)")
+
+  errors: list[str] = []
+  upgraded_holdouts: list[str] = []
+  newly_sim_decidable: list[str] = []
+  lost_sim_decidable: list[str] = []
+  results_by_tm: dict[str, dict[str, Any]] = {}
+
+  for i, tm_str in enumerate(ordered_tms):
+    rec = dict(truth_by_tm[tm_str])
+    res = results_by_idx[i]
+    results_by_tm[tm_str] = res
+
+    old_cat = rec.get("category", "unknown")
+    status = res["status"]
+
+    # Safety check 1: never flip halt <-> inf
+    if old_cat in ("halt", "inf") and status in ("halt", "inf") and status != old_cat:
+      errors.append(
+        f"Ground-truth contradiction on {rec['name']} ({tm_str}): truth={old_cat} vs "
+        f"refreshed={status} ({res['reason']})"
+      )
+      continue
+
+    # Safety check 2: never overwrite inconsistent halt score
+    if status == "halt" and (rec.get("expected_score_exact") is not None or rec.get("expected_score_bi") is not None):
+      old_score = {
+        "exact": rec.get("expected_score_exact"),
+        "bi": rec.get("expected_score_bi"),
+        "str": "",
+      }
+      if not scores_consistent(old_score, res["halt_score"]):
+        errors.append(
+          f"Halt score contradiction on {rec['name']} ({tm_str}): "
+          f"truth={old_score} vs refreshed={res['halt_score'].get('str')}"
+        )
+        continue
+
+    if status in ("halt", "inf"):
+      if old_cat in ("holdout", "unknown"):
+        rec["category"] = status
+        upgraded_holdouts.append(rec["name"])
+      if not rec.get("sim_decidable"):
+        newly_sim_decidable.append(rec["name"])
+      rec["sim_decidable"] = True
+      rec["decision_reason"] = res["reason"]
+      rec["decision_loops"] = res["total_loops"]
+      rec["decision_tape_compressed"] = res.get("max_tape_compressed")
+      rec["decision_time_us"] = res["sim_time_us"]
+      rec["max_rule_level"] = res.get("max_rule_level", 0)
+      if status == "halt":
+        new_exact = res["halt_score"].get("exact")
+        new_bi = res["halt_score"].get("bi")
+        if new_exact is not None:
+          rec["expected_score_exact"] = new_exact
+        if new_bi is not None:
+          rec["expected_score_bi"] = new_bi
+    else:
+      if rec.get("sim_decidable"):
+        lost_sim_decidable.append(rec["name"])
+        rec["sim_decidable"] = False
+        rec["decision_reason"] = None
+        rec["decision_loops"] = None
+        rec["decision_tape_compressed"] = None
+        rec["decision_time_us"] = None
+      rec["max_rule_level"] = max(int(rec.get("max_rule_level", 0)), int(res.get("max_rule_level", 0)))
+
+    truth_by_tm[tm_str] = rec
+
+  write_truth_file(truth_by_tm, truth_path)
+  stats = {
+    "total_tms": len(ordered_tms),
+    "upgraded_holdouts": upgraded_holdouts,
+    "newly_sim_decidable": newly_sim_decidable,
+    "lost_sim_decidable": lost_sim_decidable,
+    "errors": errors,
+    "wall_time_sec": round(time.time() - t0, 2),
+  }
+  print(
+    f"Refreshed {len(ordered_tms)} truth records in {stats['wall_time_sec']:.2f}s: "
+    f"+{len(newly_sim_decidable)} newly decidable ({len(upgraded_holdouts)} holdouts upgraded), "
+    f"-{len(lost_sim_decidable)} lost decidable, {len(errors)} errors."
+  )
+  for err in errors:
+    print(f"  ERROR: {err}")
+
+  if update_full:
+    full_entries: list[dict[str, Any]] = []
+    for tm_str in ordered_tms:
+      rec = truth_by_tm[tm_str]
+      max_loops, tape_limit = compute_suite_budget(rec, "full")
+      full_entries.append(_suite_entry_from_result(rec, results_by_tm[tm_str], max_loops, tape_limit))
+    full_path = datasets_dir / "full.jsonl"
+    write_dataset_jsonl(full_path, full_entries)
+    print(f"Updated {full_path} ({len(full_entries)} TMs).")
+
+  return truth_by_tm, results_by_tm, stats
+
+
 def select_datasets_from_truth(
   fast_size: int = 500,
   truth_path: Path = TRUTH_FILE,
   datasets_dir: Path = DATASETS_DIR,
+  refresh: bool = True,
+  jobs: int = 1,
 ) -> tuple[Path, Path, dict[str, Any]]:
   """Build fast.jsonl (coverage-guided subset) and full.jsonl (all TMs in truth.jsonl)."""
-  truth_by_tm = load_truth(truth_path)
-  if not truth_by_tm:
-    raise FileNotFoundError(f"Truth file is empty or missing: {truth_path}")
+  refreshed_results: dict[str, dict[str, Any]] | None = None
+  refresh_stats: dict[str, Any] | None = None
+  if refresh:
+    truth_by_tm, refreshed_results, refresh_stats = refresh_truth(
+      truth_path=truth_path,
+      jobs=jobs,
+      update_full=False,
+      datasets_dir=datasets_dir,
+    )
+  else:
+    truth_by_tm = load_truth(truth_path)
+    if not truth_by_tm:
+      raise FileNotFoundError(f"Truth file is empty or missing: {truth_path}")
 
   print(f"Profiling {len(truth_by_tm)} truth records under 'fast' budgets...")
   t0 = time.time()
@@ -941,14 +1138,20 @@ def select_datasets_from_truth(
   print(f"Building 'full' dataset (all {len(truth_by_tm)} TMs from truth) with full-suite budgets...")
   full_entries: list[dict[str, Any]] = []
   for merged_e, _ in fast_pool:
-    truth_rec = truth_by_tm[merged_e["tm"]]
-    fast_budget = compute_suite_budget(truth_rec, "fast")
-    full_budget = compute_suite_budget(truth_rec, "full")
-    if full_budget != fast_budget:
-      suite_full, _ = build_suite_entry(truth_rec, suite_name="full", profile_coverage=False)
-      full_entries.append(_strip_to_suite_entry(suite_full))
+    tm_str = merged_e["tm"]
+    truth_rec = truth_by_tm[tm_str]
+    full_max_loops, full_tape_limit = compute_suite_budget(truth_rec, "full")
+    if refreshed_results is not None and tm_str in refreshed_results:
+      full_entries.append(
+        _suite_entry_from_result(truth_rec, refreshed_results[tm_str], full_max_loops, full_tape_limit)
+      )
     else:
-      full_entries.append(_strip_to_suite_entry(merged_e))
+      fast_budget = compute_suite_budget(truth_rec, "fast")
+      if (full_max_loops, full_tape_limit) != fast_budget:
+        suite_full, _ = build_suite_entry(truth_rec, suite_name="full", profile_coverage=False)
+        full_entries.append(_strip_to_suite_entry(suite_full))
+      else:
+        full_entries.append(_strip_to_suite_entry(merged_e))
 
   full_stats = {
     "selected_count": len(full_entries),
@@ -967,7 +1170,10 @@ def select_datasets_from_truth(
   print(f"\nWrote 'full' dataset ({len(full_entries)} TMs) to {full_path}:")
   print(json.dumps(full_stats, indent=2))
 
-  return fast_path, full_path, {"fast": fast_stats, "full": full_stats}
+  out_stats: dict[str, Any] = {"fast": fast_stats, "full": full_stats}
+  if refresh_stats is not None:
+    out_stats["refresh"] = refresh_stats
+  return fast_path, full_path, out_stats
 
 
 def build_datasets(
@@ -1344,13 +1550,35 @@ def main(argv: list[str] | None = None) -> int:
   parser = argparse.ArgumentParser(description="Truth database & curated Macro Simulator dataset manager")
   sub = parser.add_subparsers(dest="subcommand", required=True)
 
+  default_jobs = max(1, (os.cpu_count() or 2) - 1)
+
   p_build = sub.add_parser("build", help="Discover any new truth records and rebuild fast.jsonl and full.jsonl")
   p_build.add_argument("--fast-size", type=int, default=500, help="Target TM count for fast.jsonl [default: 500]")
   p_build.add_argument("--max-candidates", type=int, default=2200, help="Max total truth pool size [default: 2200]")
   p_build.add_argument("--seed", type=int, default=42)
 
-  p_select = sub.add_parser("select", help="Rebuild fast.jsonl (trimmed to --fast-size) and full.jsonl (all truth TMs)")
+  p_select = sub.add_parser(
+    "select", help="Refresh truth.jsonl and rebuild fast.jsonl (trimmed to --fast-size) and full.jsonl (all truth TMs)"
+  )
   p_select.add_argument("--fast-size", type=int, default=500)
+  p_select.add_argument(
+    "--no-refresh",
+    action="store_true",
+    help="Skip refreshing truth.jsonl stats before selecting datasets",
+  )
+  p_select.add_argument("-j", "--jobs", type=int, default=default_jobs, help="Parallel worker processes for refresh")
+
+  p_refresh = sub.add_parser(
+    "refresh",
+    help="Re-run all TMs in truth.jsonl (unprofiled, in parallel) to refresh stats and rebuild full.jsonl",
+  )
+  p_refresh.add_argument("-j", "--jobs", type=int, default=default_jobs, help="Parallel worker processes")
+  p_refresh.add_argument("--time-limit", type=float, default=5.0, help="Per-TM timeout in seconds [default: 5.0]")
+  p_refresh.add_argument(
+    "--truth-only",
+    action="store_true",
+    help="Only update truth.jsonl without rebuilding full.jsonl",
+  )
 
   p_truth = sub.add_parser(
     "add-truth", help="Discover and record ground truth in truth.jsonl (and upsert into fast.jsonl and full.jsonl)"
@@ -1401,8 +1629,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     return 0
   elif args.subcommand == "select":
-    select_datasets_from_truth(fast_size=args.fast_size)
-    return 0
+    _, _, stats = select_datasets_from_truth(
+      fast_size=args.fast_size,
+      refresh=not args.no_refresh,
+      jobs=args.jobs,
+    )
+    refresh_errors = stats.get("refresh", {}).get("errors", [])
+    return 1 if refresh_errors else 0
+  elif args.subcommand == "refresh":
+    _, _, stats = refresh_truth(
+      jobs=args.jobs,
+      time_limit_sec=args.time_limit,
+      update_full=not args.truth_only,
+    )
+    return 1 if stats["errors"] else 0
   elif args.subcommand == "add-truth":
     added_or_updated = add_truth_command(
       args.candidates,

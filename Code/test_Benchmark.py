@@ -27,6 +27,7 @@ from Benchmark_Dataset import (
   CandidateTM,
   add_truth_command,
   iter_green_candidates,
+  refresh_truth,
   resolve_block_size_and_profile,
   select_datasets_from_truth,
   select_diverse_subset,
@@ -720,6 +721,99 @@ class BenchmarkTest(unittest.TestCase):
       _, full_after = load_dataset(full_path, truth_path=truth_path)
       self.assertEqual(len(fast_after), 2)
       self.assertEqual(len(full_after), 3)
+
+  def test_refresh_truth_upgrades_holdout_updates_stats_and_guards_contradictions(self):
+    from Benchmark import load_truth
+
+    with tempfile.TemporaryDirectory() as tmp:
+      tmp_dir = Path(tmp)
+      truth_path = tmp_dir / "truth.jsonl"
+      datasets_dir = tmp_dir / "datasets"
+      datasets_dir.mkdir()
+
+      # 1. Holdout TM that actually halts -> should upgrade category to 'halt' & sim_decidable=True
+      # 2. Known halt TM with stale decision_loops -> should refresh decision_loops
+      # 3. Contradicting TM labeled 'inf' that actually halts -> should record error & NOT overwrite category
+      initial_truth = [
+        {
+          "tm": "1RB1LB_1LA1RZ",
+          "name": "upgraded-holdout",
+          "source": "test",
+          "category": "holdout",
+          "mandatory": False,
+          "block_size": 1,
+          "max_steps_in_block": 100_000,
+          "max_steps_in_backsymbol": 1_000,
+          "sim_decidable": False,
+          "decision_reason": None,
+          "decision_loops": None,
+          "decision_tape_compressed": None,
+          "decision_time_us": None,
+          "max_rule_level": 0,
+          "expected_score_exact": None,
+          "expected_score_bi": None,
+        },
+        {
+          "tm": "1RB1RZ_1LB0RC_1LC1LA",
+          "name": "stale-halter",
+          "source": "test",
+          "category": "halt",
+          "mandatory": False,
+          "block_size": 1,
+          "max_steps_in_block": 100_000,
+          "max_steps_in_backsymbol": 1_000,
+          "sim_decidable": True,
+          "decision_reason": "HALT",
+          "decision_loops": 999,
+          "decision_tape_compressed": 10,
+          "decision_time_us": 999_999,
+          "max_rule_level": 0,
+          "expected_score_exact": 5,
+          "expected_score_bi": [[5], [5]],
+        },
+        {
+          "tm": "1RB1LA_1RC1RZ_1LA0RB",
+          "name": "contradiction-tm",
+          "source": "test",
+          "category": "inf",
+          "mandatory": False,
+          "block_size": 1,
+          "max_steps_in_block": 100_000,
+          "max_steps_in_backsymbol": 1_000,
+          "sim_decidable": False,
+          "decision_reason": None,
+          "decision_loops": None,
+          "decision_tape_compressed": None,
+          "decision_time_us": None,
+          "max_rule_level": 0,
+          "expected_score_exact": None,
+          "expected_score_bi": None,
+        },
+      ]
+      write_dataset_jsonl(truth_path, initial_truth)
+
+      _, _, stats = refresh_truth(
+        truth_path=truth_path,
+        jobs=1,
+        time_limit_sec=2.0,
+        update_full=True,
+        datasets_dir=datasets_dir,
+      )
+      refreshed = load_truth(truth_path)
+      self.assertEqual(refreshed["1RB1LB_1LA1RZ"]["category"], "halt")
+      self.assertTrue(refreshed["1RB1LB_1LA1RZ"]["sim_decidable"])
+      self.assertEqual(refreshed["1RB1LB_1LA1RZ"]["expected_score_exact"], 4)
+      self.assertIn("upgraded-holdout", stats["upgraded_holdouts"])
+
+      self.assertLess(refreshed["1RB1RZ_1LB0RC_1LC1LA"]["decision_loops"], 999)
+
+      # Contradiction was caught and preserved original category
+      self.assertEqual(len(stats["errors"]), 1)
+      self.assertEqual(refreshed["1RB1LA_1RC1RZ_1LA0RB"]["category"], "inf")
+
+      # full.jsonl was rebuilt with all 3 TMs
+      _, full_entries = load_dataset(datasets_dir / "full.jsonl", truth_path=truth_path)
+      self.assertEqual(len(full_entries), 3)
 
 
 if __name__ == "__main__":
