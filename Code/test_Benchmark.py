@@ -577,6 +577,15 @@ class BenchmarkTest(unittest.TestCase):
     with self.assertRaises(ValueError):
       parse_simulator_flags(["--totally-fake-flag"])
 
+    # BenchConfig.from_features supports positional feature names (space- or comma-separated)
+    fcfg = BenchConfig.from_features(["mod-iterated", "no-expint-add"])
+    self.assertEqual(fcfg.name, "mod-iterated,no-expint-add")
+    self.assertTrue(fcfg.feature("mod_iterated"))
+    self.assertFalse(fcfg.feature("expint_add"))
+    self.assertEqual(fcfg.flag_args, ("-F", "mod-iterated,no-expint-add"))
+    with self.assertRaises(ValueError):
+      BenchConfig.from_features(["not-a-real-feature"])
+
   def test_evaluate_verdict_four_states(self):
     base_metrics = {
       "candidate": "cand",

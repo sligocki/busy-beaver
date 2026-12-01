@@ -10,7 +10,7 @@ Feature Lifecycle
    It is immediately available via `-F <cli-name>` / `-F no-<cli-name>`,
    `--list-features`, and `Benchmark.py` (`feature`, `all_on`, `all_off`).
 2. Benchmark:
-   Compare via `Benchmark.py feature -F <cli-name>` (or `-F no-<cli-name>`).
+   Compare via `Benchmark.py feature <cli-name>` (or `no-<cli-name>`).
 3. Promote (or keep stable, or deprecate):
    - Promoted to new default (slated for future flag removal):
      set `stage=FeatureStage.PROMOTED` and update `default`.

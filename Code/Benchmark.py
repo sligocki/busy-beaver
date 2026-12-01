@@ -165,6 +165,16 @@ class BenchConfig:
       flag_args=tuple(cleaned),
     )
 
+  @classmethod
+  def from_features(
+    cls,
+    feature_specs: list[str] | tuple[str, ...],
+    name: str | None = None,
+  ) -> BenchConfig:
+    """Build a BenchConfig by applying feature names (e.g. ['mod-iterated', 'no-const-blocks'])."""
+    joined = ",".join(feature_specs)
+    return cls.from_flags(["-F", joined], name=name or joined)
+
   def to_options(self) -> optparse.Values:
     if self.flag_args:
       options = parse_simulator_flags(self.flag_args, default_prover_level=self.prover_level)
@@ -2021,10 +2031,17 @@ def main(argv: list[str] | None = None) -> int:
 
   default_jobs = max(1, (os.cpu_count() or 2) - 1)
 
-  # Subcommand: feature (default vs default + simulator feature flags)
+  # Subcommand: feature (default vs default + toggled feature flag(s))
+  feat_names = ", ".join(f.cli_name for f in Features.FEATURES)
   p_feat = subparsers.add_parser(
     "feature",
-    help="Compare default vs enabling/toggling simulator feature flags (e.g. feature -F mod-iterated)",
+    help="Compare default vs toggling feature flag(s) (e.g. feature mod-iterated, feature no-expint-add)",
+  )
+  p_feat.add_argument(
+    "features",
+    nargs="+",
+    metavar="FEATURE",
+    help=f"Feature name(s) to enable (<name>) or disable (no-<name>). Available: {feat_names} (or all, none).",
   )
   _add_common_run_args(p_feat, default_jobs)
   p_feat.add_argument("--markdown", type=Path, help="Optional path to save full Markdown report")
@@ -2076,16 +2093,14 @@ def main(argv: list[str] | None = None) -> int:
   p_mat.add_argument("--color", choices=["auto", "always", "never"], default="auto")
 
   args, unknown_args = parser.parse_known_args(argv)
-  if args.subcommand not in ("feature", "diff") and unknown_args:
+  if args.subcommand != "diff" and unknown_args:
     parser.error(f"unrecognized arguments: {' '.join(unknown_args)}")
 
   if args.subcommand == "feature":
-    sim_flags = list(unknown_args)
-    if sim_flags and sim_flags[0] == "--":
-      sim_flags = sim_flags[1:]
-    if not sim_flags:
-      parser.error("feature requires at least one simulator flag (e.g. -F mod-iterated)")
-    cand_cfg = BenchConfig.from_flags(sim_flags)
+    try:
+      cand_cfg = BenchConfig.from_features(args.features)
+    except ValueError as e:
+      parser.error(str(e))
     base_cfg = CONFIG_PRESETS["default"]
     dataset_arg = "full" if args.full else args.dataset
     dataset_path, entries = load_dataset(dataset_arg)
