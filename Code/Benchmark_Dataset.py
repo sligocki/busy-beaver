@@ -883,12 +883,38 @@ def _strip_to_suite_entry(merged_entry: dict[str, Any]) -> dict[str, Any]:
   }
 
 
+def upsert_suite_entries(ds_path: Path, new_entries: list[dict[str, Any]]) -> int:
+  """Insert or update suite entries in a dataset JSONL file, preserving existing order."""
+  existing: list[dict[str, Any]] = []
+  index_by_tm: dict[str, int] = {}
+  if ds_path.exists():
+    with open(ds_path, "rt", encoding="utf-8") as f:
+      for line in f:
+        line = line.strip()
+        if line:
+          rec = json.loads(line)
+          index_by_tm[rec["tm"]] = len(existing)
+          existing.append(rec)
+
+  for entry in new_entries:
+    slim = _strip_to_suite_entry(entry)
+    tm = slim["tm"]
+    if tm in index_by_tm:
+      existing[index_by_tm[tm]] = slim
+    else:
+      index_by_tm[tm] = len(existing)
+      existing.append(slim)
+
+  write_dataset_jsonl(ds_path, existing)
+  return len(existing)
+
+
 def select_datasets_from_truth(
   fast_size: int = 500,
-  full_size: int = 2000,
   truth_path: Path = TRUTH_FILE,
+  datasets_dir: Path = DATASETS_DIR,
 ) -> tuple[Path, Path, dict[str, Any]]:
-  """Build fast.jsonl and full.jsonl by profiling truth.jsonl entries under suite budgets."""
+  """Build fast.jsonl (coverage-guided subset) and full.jsonl (all TMs in truth.jsonl)."""
   truth_by_tm = load_truth(truth_path)
   if not truth_by_tm:
     raise FileNotFoundError(f"Truth file is empty or missing: {truth_path}")
@@ -912,21 +938,27 @@ def select_datasets_from_truth(
   fast_selected, fast_stats = select_diverse_subset(fast_pool, target_count=fast_size, min_k_coverage=3)
   fast_entries = [_strip_to_suite_entry(e) for e in fast_selected]
 
-  print(f"Selecting 'full' dataset ({full_size} TMs) and computing full-suite budgets...")
-  full_selected, full_stats = select_diverse_subset(fast_pool, target_count=full_size, min_k_coverage=12)
+  print(f"Building 'full' dataset (all {len(truth_by_tm)} TMs from truth) with full-suite budgets...")
   full_entries: list[dict[str, Any]] = []
-  for merged_e in full_selected:
+  for merged_e, _ in fast_pool:
     truth_rec = truth_by_tm[merged_e["tm"]]
     fast_budget = compute_suite_budget(truth_rec, "fast")
     full_budget = compute_suite_budget(truth_rec, "full")
     if full_budget != fast_budget:
       suite_full, _ = build_suite_entry(truth_rec, suite_name="full", profile_coverage=False)
-      full_entries.append(suite_full)
+      full_entries.append(_strip_to_suite_entry(suite_full))
     else:
       full_entries.append(_strip_to_suite_entry(merged_e))
 
-  fast_path = DATASETS_DIR / "fast.jsonl"
-  full_path = DATASETS_DIR / "full.jsonl"
+  full_stats = {
+    "selected_count": len(full_entries),
+    "by_category": dict(collections.Counter(truth_by_tm[e["tm"]]["category"] for e in full_entries)),
+    "by_source": dict(collections.Counter(truth_by_tm[e["tm"]]["source"] for e in full_entries)),
+    "by_max_level": dict(collections.Counter(e.get("baseline_max_level", 0) for e in full_entries)),
+  }
+
+  fast_path = datasets_dir / "fast.jsonl"
+  full_path = datasets_dir / "full.jsonl"
   write_dataset_jsonl(fast_path, fast_entries)
   write_dataset_jsonl(full_path, full_entries)
 
@@ -940,7 +972,6 @@ def select_datasets_from_truth(
 
 def build_datasets(
   fast_size: int = 500,
-  full_size: int = 2000,
   seed: int = 42,
   max_candidates: int = 1500,
 ) -> tuple[Path, Path, dict[str, Any]]:
@@ -994,7 +1025,7 @@ def build_datasets(
     write_truth_file(truth_by_tm, TRUTH_FILE)
     print(f"Updated {TRUTH_FILE} (total: {len(truth_by_tm)} truth records).")
 
-  return select_datasets_from_truth(fast_size=fast_size, full_size=full_size, truth_path=TRUTH_FILE)
+  return select_datasets_from_truth(fast_size=fast_size, truth_path=TRUTH_FILE)
 
 
 def _resolve_existing_category(category: str, existing: dict[str, Any] | None) -> str:
@@ -1125,9 +1156,12 @@ def add_truth_command(
   time_limit_sec: float = 30.0,
   mandatory: bool = False,
   source_override: str | None = None,
+  update_datasets: bool = True,
+  truth_path: Path = TRUTH_FILE,
+  datasets_dir: Path = DATASETS_DIR,
 ) -> list[dict[str, Any]]:
-  """Step 1: Discover/verify ground truth for candidate TM(s) and save to benchmarks/truth.jsonl."""
-  truth_by_tm = load_truth(TRUTH_FILE)
+  """Discover/verify ground truth for candidate TM(s), save to truth.jsonl, and upsert into fast & full."""
+  truth_by_tm = load_truth(truth_path)
   candidates = _parse_candidate_specs(
     cand_specs,
     block_size,
@@ -1157,8 +1191,24 @@ def add_truth_command(
     )
 
   if added_or_updated:
-    write_truth_file(truth_by_tm, TRUTH_FILE)
-    print(f"Saved {len(truth_by_tm)} total records to {TRUTH_FILE}.")
+    write_truth_file(truth_by_tm, truth_path)
+    print(f"Saved {len(truth_by_tm)} total records to {truth_path}.")
+    if update_datasets:
+      fast_new: list[dict[str, Any]] = []
+      full_new: list[dict[str, Any]] = []
+      for rec in added_or_updated:
+        fast_entry, _ = build_suite_entry(rec, suite_name="fast", profile_coverage=False)
+        fast_new.append(fast_entry)
+        if compute_suite_budget(rec, "full") != compute_suite_budget(rec, "fast"):
+          full_entry, _ = build_suite_entry(rec, suite_name="full", profile_coverage=False)
+          full_new.append(full_entry)
+        else:
+          full_new.append(fast_entry)
+      fast_path = datasets_dir / "fast.jsonl"
+      full_path = datasets_dir / "full.jsonl"
+      fast_total = upsert_suite_entries(fast_path, fast_new)
+      full_total = upsert_suite_entries(full_path, full_new)
+      print(f"Updated {fast_path} (total: {fast_total} TMs) and {full_path} (total: {full_total} TMs).")
   return added_or_updated
 
 
@@ -1296,15 +1346,15 @@ def main(argv: list[str] | None = None) -> int:
 
   p_build = sub.add_parser("build", help="Discover any new truth records and rebuild fast.jsonl and full.jsonl")
   p_build.add_argument("--fast-size", type=int, default=500, help="Target TM count for fast.jsonl [default: 500]")
-  p_build.add_argument("--full-size", type=int, default=2000, help="Target TM count for full.jsonl [default: 2000]")
   p_build.add_argument("--max-candidates", type=int, default=2200, help="Max total truth pool size [default: 2200]")
   p_build.add_argument("--seed", type=int, default=42)
 
-  p_select = sub.add_parser("select", help="Rebuild fast.jsonl and full.jsonl from existing benchmarks/truth.jsonl")
+  p_select = sub.add_parser("select", help="Rebuild fast.jsonl (trimmed to --fast-size) and full.jsonl (all truth TMs)")
   p_select.add_argument("--fast-size", type=int, default=500)
-  p_select.add_argument("--full-size", type=int, default=2000)
 
-  p_truth = sub.add_parser("add-truth", help="Step 1: Discover and record ground truth for TM(s) in truth.jsonl")
+  p_truth = sub.add_parser(
+    "add-truth", help="Discover and record ground truth in truth.jsonl (and upsert into fast.jsonl and full.jsonl)"
+  )
   p_truth.add_argument("-n", "--block-size", type=int, default=None, help="Explicit fixed block_size (e.g. -n 4)")
   p_truth.add_argument("--category", choices=["halt", "inf", "holdout", "unknown"], default="unknown")
   p_truth.add_argument("--name", default=None, help="Optional human-readable name")
@@ -1317,6 +1367,11 @@ def main(argv: list[str] | None = None) -> int:
   p_truth.add_argument("--tape-limit", type=int, default=200, help="Discovery tape_limit [default: 200]")
   p_truth.add_argument("--time-limit", type=float, default=30.0, help="Discovery timeout in seconds [default: 30.0]")
   p_truth.add_argument("--mandatory", action="store_true", help="Mark as mandatory anchor TM")
+  p_truth.add_argument(
+    "--truth-only",
+    action="store_true",
+    help="Only update truth.jsonl without adding to fast.jsonl and full.jsonl",
+  )
   p_truth.add_argument("candidates", nargs="+", help="TM name(s) in truth.jsonl (e.g. Green-17), TM strings, or files")
 
   p_eval = sub.add_parser(
@@ -1341,13 +1396,12 @@ def main(argv: list[str] | None = None) -> int:
   if args.subcommand == "build":
     build_datasets(
       fast_size=args.fast_size,
-      full_size=args.full_size,
       seed=args.seed,
       max_candidates=args.max_candidates,
     )
     return 0
   elif args.subcommand == "select":
-    select_datasets_from_truth(fast_size=args.fast_size, full_size=args.full_size)
+    select_datasets_from_truth(fast_size=args.fast_size)
     return 0
   elif args.subcommand == "add-truth":
     added_or_updated = add_truth_command(
@@ -1360,6 +1414,7 @@ def main(argv: list[str] | None = None) -> int:
       time_limit_sec=args.time_limit,
       mandatory=args.mandatory,
       source_override=args.source,
+      update_datasets=not args.truth_only,
     )
     return 0 if added_or_updated else 1
   elif args.subcommand == "eval-candidate":

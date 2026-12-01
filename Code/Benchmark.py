@@ -24,6 +24,7 @@ import math
 import optparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -47,6 +48,48 @@ BENCH_DIR = ROOT_DIR / "benchmarks"
 TRUTH_FILE = BENCH_DIR / "truth.jsonl"
 DATASETS_DIR = BENCH_DIR / "datasets"
 RESULTS_DIR = BENCH_DIR / "results"
+
+NOISE_TOLERANCE = 0.05
+
+
+def _safe_slug(text: str) -> str:
+  """Convert a config/flag/ref label into a filesystem-safe filename slug."""
+  slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", text).strip("_-.")
+  return slug[:80] if slug else "run"
+
+
+class _RaisingOptionParser(optparse.OptionParser):
+  """OptionParser subclass that raises ValueError instead of calling sys.exit."""
+
+  def error(self, msg: str) -> None:
+    raise ValueError(msg)
+
+  def exit(self, status: int = 0, msg: str | None = None) -> None:
+    raise ValueError(msg or f"Option parser exited with status {status}")
+
+
+def parse_simulator_flags(
+  flag_args: list[str] | tuple[str, ...],
+  default_prover_level: ProverLevel = ProverLevel.ITERATED,
+) -> optparse.Values:
+  """Parse simulator/prover/macro CLI flags using Simulator.add_option_group."""
+  cleaned = list(flag_args)
+  if cleaned and cleaned[0] == "--":
+    cleaned = cleaned[1:]
+  parser = _RaisingOptionParser(add_help_option=False)
+  Simulator.add_option_group(parser, default_prover_level=default_prover_level)
+  try:
+    opts, remaining = parser.parse_args(cleaned)
+  except optparse.OptParseError as e:
+    raise ValueError(str(e)) from e
+  if remaining:
+    raise ValueError(f"Unrecognized simulator arguments: {remaining}")
+  opts.compute_steps = False
+  opts.verbose_simulator = False
+  opts.verbose_prover = False
+  opts.html_format = False
+  opts.full_reps = False
+  return opts
 
 
 @dataclass(frozen=True)
@@ -75,6 +118,7 @@ class BenchConfig:
   debug_reprove: bool = False
   use_big_interval: bool = True
   compute_steps: bool = False
+  flag_args: tuple[str, ...] = ()
 
   def __post_init__(self):
     assert ProverLevel.NONE <= self.prover_level <= Proof_System.MAX_PROVER_LEVEL, (
@@ -97,8 +141,46 @@ class BenchConfig:
   def exp_meta_linear_rules(self) -> bool:
     return self.prover_level >= ProverLevel.ITERATED
 
+  @property
+  def file_slug(self) -> str:
+    return _safe_slug(self.name)
+
+  @classmethod
+  def from_flags(
+    cls,
+    flag_args: list[str] | tuple[str, ...],
+    name: str | None = None,
+  ) -> BenchConfig:
+    """Build a BenchConfig by applying simulator/prover CLI flags on top of default."""
+    cleaned = list(flag_args)
+    if cleaned and cleaned[0] == "--":
+      cleaned = cleaned[1:]
+    opts = parse_simulator_flags(cleaned, default_prover_level=ProverLevel.ITERATED)
+    cfg_name = name or (" ".join(cleaned) if cleaned else "default")
+    return cls(
+      name=cfg_name,
+      prover_level=ProverLevel(opts.prover_level),
+      backsymbol=bool(opts.backsymbol),
+      limited_rules=bool(opts.limited_rules),
+      exp_const_blocks=bool(opts.exp_const_blocks),
+      only_record_configs=bool(opts.only_record_configs),
+      exp_zero_exponents=bool(getattr(opts, "exp_zero_exponents", False)),
+      exp_zero_exponents_start=bool(opts.exp_zero_exponents_start),
+      exp_zero_exponents_end=bool(opts.exp_zero_exponents_end),
+      exp_mod_iterated=bool(opts.exp_mod_iterated),
+      expint_add=bool(opts.expint_add),
+      expint_mul=bool(opts.expint_mul),
+      debug_reprove=bool(opts.debug_reprove),
+      use_big_interval=bool(opts.use_big_interval),
+      compute_steps=False,
+      flag_args=tuple(cleaned),
+    )
+
   def to_options(self) -> optparse.Values:
-    options = Simulator.create_default_options()
+    if self.flag_args:
+      options = parse_simulator_flags(self.flag_args, default_prover_level=self.prover_level)
+    else:
+      options = Simulator.create_default_options()
     options.backsymbol = self.backsymbol
     options.prover_level = self.prover_level
     options.limited_rules = self.limited_rules if self.prover else False
@@ -120,15 +202,22 @@ class BenchConfig:
     return options
 
   def to_dict(self) -> dict[str, Any]:
-    return dataclasses.asdict(self)
+    d = dataclasses.asdict(self)
+    d["flag_args"] = list(self.flag_args)
+    return d
 
   @classmethod
   def from_dict(cls, d: dict[str, Any]) -> BenchConfig:
-    return cls(**d)
+    valid_fields = {f.name for f in dataclasses.fields(cls)}
+    filtered = {k: v for k, v in d.items() if k in valid_fields}
+    if "flag_args" in filtered and filtered["flag_args"] is not None:
+      filtered["flag_args"] = tuple(filtered["flag_args"])
+    if "prover_level" in filtered:
+      filtered["prover_level"] = ProverLevel(filtered["prover_level"])
+    return cls(**filtered)
 
 
 CONFIG_PRESETS: dict[str, BenchConfig] = {
-  # Baseline extremes
   "all_off": BenchConfig(
     name="all_off",
     prover_level=ProverLevel.NONE,
@@ -145,10 +234,10 @@ CONFIG_PRESETS: dict[str, BenchConfig] = {
     name="all_on",
     prover_level=ProverLevel.ITERATED,
     only_record_configs=True,
-    exp_zero_exponents=True,
+    exp_zero_exponents_start=True,
     exp_mod_iterated=True,
   ),
-  # Cumulative Prover Hierarchy Ladder (modifiers fixed at backsymbol=True, limited_rules=True)
+  # Cumulative Prover Hierarchy Ladder
   "prover_0_none": BenchConfig(
     name="prover_0_none",
     prover_level=ProverLevel.NONE,
@@ -165,120 +254,11 @@ CONFIG_PRESETS: dict[str, BenchConfig] = {
     name="prover_3_iterated",
     prover_level=ProverLevel.ITERATED,
   ),
-  # Single-feature / modifier additions
-  "only_backsymbol": BenchConfig(
-    name="only_backsymbol",
-    prover_level=ProverLevel.NONE,
-    backsymbol=True,
-    limited_rules=False,
-  ),
-  "only_base_prover": BenchConfig(
-    name="only_base_prover",
-    prover_level=ProverLevel.BASE,
-    backsymbol=False,
-    limited_rules=False,
-  ),
-  "plus_only_record": BenchConfig(
-    name="plus_only_record",
-    only_record_configs=True,
-  ),
-  "plus_zero_exponents": BenchConfig(
-    name="plus_zero_exponents",
-    exp_zero_exponents=True,
-  ),
-  "plus_zero_exponents_start": BenchConfig(
-    name="plus_zero_exponents_start",
-    exp_zero_exponents_start=True,
-  ),
-  "no_zero_exponents_end": BenchConfig(
-    name="no_zero_exponents_end",
-    exp_zero_exponents_end=False,
-  ),
-  "no_expint_add": BenchConfig(
-    name="no_expint_add",
-    expint_add=False,
-    compute_steps=False,
-  ),
-  "no_expint_mul": BenchConfig(
-    name="no_expint_mul",
-    expint_mul=False,
-    compute_steps=False,
-  ),
-  "no_expint_add_mul": BenchConfig(
-    name="no_expint_add_mul",
-    expint_add=False,
-    expint_mul=False,
-    compute_steps=False,
-  ),
-  # Leave-one-out Ablations from all_on
-  "ablate_backsymbol": BenchConfig(
-    name="ablate_backsymbol",
-    prover_level=ProverLevel.ITERATED,
-    backsymbol=False,
-    limited_rules=True,
-    exp_const_blocks=True,
-    only_record_configs=True,
-    use_big_interval=True,
-  ),
-  "ablate_limited_rules": BenchConfig(
-    name="ablate_limited_rules",
-    prover_level=ProverLevel.ITERATED,
-    backsymbol=True,
-    limited_rules=False,
-    exp_const_blocks=True,
-    only_record_configs=True,
-    use_big_interval=True,
-  ),
-  "ablate_const_blocks": BenchConfig(
-    name="ablate_const_blocks",
-    prover_level=ProverLevel.ITERATED,
-    backsymbol=True,
-    limited_rules=True,
-    exp_const_blocks=False,
-    only_record_configs=True,
-    use_big_interval=True,
-  ),
-  "ablate_only_record": BenchConfig(
-    name="ablate_only_record",
-    prover_level=ProverLevel.ITERATED,
-    backsymbol=True,
-    limited_rules=True,
-    exp_const_blocks=True,
-    only_record_configs=False,
-    use_big_interval=True,
-  ),
-  "ablate_big_interval": BenchConfig(
-    name="ablate_big_interval",
-    prover_level=ProverLevel.ITERATED,
-    backsymbol=True,
-    limited_rules=True,
-    exp_const_blocks=True,
-    only_record_configs=True,
-    use_big_interval=False,
-  ),
 }
 
 PRESET_GROUPS: dict[str, list[str]] = {
   "core": ["all_off", "prover_1_base", "prover_2_exp", "prover_3_iterated", "all_on"],
   "ladder": ["prover_0_none", "prover_1_base", "prover_2_exp", "prover_3_iterated"],
-  "modifiers": [
-    "all_off",
-    "only_backsymbol",
-    "only_base_prover",
-    "prover_3_iterated",
-    "plus_const_blocks",
-    "plus_only_record",
-    "plus_zero_exponents",
-    "all_on",
-  ],
-  "ablation": [
-    "all_on",
-    "ablate_backsymbol",
-    "ablate_limited_rules",
-    "ablate_const_blocks",
-    "ablate_only_record",
-    "ablate_big_interval",
-  ],
   "all": list(CONFIG_PRESETS.keys()),
 }
 
@@ -690,9 +670,11 @@ def run_benchmark_config(
   out_path: Path | None = None,
   quiet: bool = False,
   loop_multiplier: float = 1.0,
+  config_label: str | None = None,
 ) -> tuple[Path, dict[str, Any], list[dict[str, Any]]]:
   """Run a benchmark configuration across all dataset entries."""
   start_wall = time.time()
+  display_name = config_label or config.name
   config_dict = config.to_dict()
   tasks = [
     (entry, config_dict, undecided_mode, max_loops_override, time_limit_sec, loop_multiplier) for entry in entries
@@ -703,7 +685,7 @@ def run_benchmark_config(
     for i, task in enumerate(tasks):
       results_by_idx[i] = _worker_run_tm(task)
       if not quiet and (i + 1) % max(1, len(tasks) // 10) == 0:
-        print(f"  [{config.name}] {i + 1}/{len(tasks)} TMs completed ({time.time() - start_wall:.1f}s)")
+        print(f"  [{display_name}] {i + 1}/{len(tasks)} TMs completed ({time.time() - start_wall:.1f}s)")
   else:
     with ProcessPoolExecutor(max_workers=jobs) as pool:
       fut_to_idx = {pool.submit(_worker_run_tm, task): i for i, task in enumerate(tasks)}
@@ -713,7 +695,7 @@ def run_benchmark_config(
         results_by_idx[idx] = fut.result()
         done_count += 1
         if not quiet and done_count % max(1, len(tasks) // 10) == 0:
-          print(f"  [{config.name}] {done_count}/{len(tasks)} TMs completed ({time.time() - start_wall:.1f}s)")
+          print(f"  [{display_name}] {done_count}/{len(tasks)} TMs completed ({time.time() - start_wall:.1f}s)")
 
   ordered_results = [results_by_idx[i] for i in range(len(tasks))]
   wall_sec = time.time() - start_wall
@@ -721,11 +703,11 @@ def run_benchmark_config(
   git_sha = get_git_sha()
   timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
   if out_path is None:
-    out_path = RESULTS_DIR / f"{timestamp}_{git_sha}_{dataset_name}_{config.name}.jsonl.gz"
+    out_path = RESULTS_DIR / f"{timestamp}_{git_sha}_{dataset_name}_{_safe_slug(display_name)}.jsonl.gz"
 
   metadata = {
     "config": config_dict,
-    "config_name": config.name,
+    "config_name": display_name,
     "dataset": dataset_name,
     "num_tms": len(ordered_results),
     "git_sha": git_sha,
@@ -760,6 +742,10 @@ undecided_mode = sys.argv[5]
 time_limit_sec = float(sys.argv[6])
 jobs = int(sys.argv[7])
 git_ref = sys.argv[8]
+max_loops_override = int(sys.argv[9]) if sys.argv[9] != "None" else None
+loop_multiplier = float(sys.argv[10])
+dataset_name = sys.argv[11]
+config_label = sys.argv[12]
 
 sys.path.insert(0, code_dir)
 
@@ -828,8 +814,17 @@ def check_milestone(span_val, target_args):
   return False
 
 def run_one(entry):
-  options = Simulator.create_default_options()
   prover_level = Proof_System.ProverLevel(config.get("prover_level", Proof_System.ProverLevel.ITERATED))
+  flag_args = list(config.get("flag_args") or [])
+  if flag_args:
+    parser = optparse.OptionParser(add_help_option=False)
+    try:
+      Simulator.add_option_group(parser, default_prover_level=prover_level)
+    except TypeError:
+      Simulator.add_option_group(parser)
+    options, _ = parser.parse_args(flag_args)
+  else:
+    options = Simulator.create_default_options()
   options.backsymbol = bool(config.get("backsymbol", True))
   options.prover_level = prover_level
   use_prover = prover_level >= Proof_System.ProverLevel.BASE
@@ -852,7 +847,8 @@ def run_one(entry):
 
   tm_str = entry["tm"]
   block_size = int(entry.get("block_size", 1))
-  max_loops = int(entry.get("max_loops", 10000))
+  base_max_loops = int(max_loops_override if max_loops_override is not None else entry.get("max_loops", 10000))
+  max_loops = max(1, int(round(base_max_loops * loop_multiplier))) if base_max_loops > 0 else 0
   tape_limit = int(entry.get("tape_limit", 50))
   max_steps_in_block = int(entry.get("max_steps_in_block", 100000))
   max_steps_in_backsymbol = int(entry.get("max_steps_in_backsymbol", 1000))
@@ -877,6 +873,13 @@ def run_one(entry):
   milestone_time_us = None
   stop_at_milestone = False
   start_sim = time.perf_counter()
+
+  if target_span_args is not None:
+    init_span = sim.get_max_span() if has_native_max_span else get_sim_span(sim, block_size)
+    if check_milestone(init_span, target_span_args):
+      milestone_reached = True
+      milestone_loops = 0
+      milestone_time_us = 0
 
   threw_exception = False
   exception_str = ""
@@ -1016,7 +1019,8 @@ if __name__ == "__main__":
         results[futs[fut]] = fut.result()
   meta = {
     "config": config,
-    "config_name": f"{config['name']}@{git_ref}",
+    "config_name": config_label,
+    "dataset": dataset_name,
     "git_sha": git_ref,
     "num_tms": len(results),
     "wall_time_sec": time.time() - t0,
@@ -1034,9 +1038,12 @@ def run_git_snapshot(
   dataset_path: Path,
   config: BenchConfig,
   undecided_mode: str = "both",
+  max_loops_override: int | None = None,
   time_limit_sec: float = 15.0,
   jobs: int = 1,
   out_path: Path | None = None,
+  loop_multiplier: float = 1.0,
+  config_label: str | None = None,
 ) -> tuple[Path, dict[str, Any], list[dict[str, Any]]]:
   """Run a benchmark configuration against an older git commit/tag via a temporary git worktree."""
   rev_proc = subprocess.run(
@@ -1049,8 +1056,9 @@ def run_git_snapshot(
   short_sha = rev_proc.stdout.strip()
   timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
   dataset_name = dataset_path.stem.removesuffix(".jsonl")
+  display_label = config_label or f"{config.name}@{short_sha}"
   if out_path is None:
-    out_path = RESULTS_DIR / f"{timestamp}_{short_sha}_{dataset_name}_{config.name}.jsonl.gz"
+    out_path = RESULTS_DIR / f"{timestamp}_{short_sha}_{dataset_name}_{_safe_slug(config.name)}.jsonl.gz"
   out_path.parent.mkdir(parents=True, exist_ok=True)
 
   tmpdir = Path(tempfile.mkdtemp(prefix=f"bb_bench_{short_sha}_", dir="/tmp"))
@@ -1085,6 +1093,10 @@ def run_git_snapshot(
       str(time_limit_sec),
       str(jobs),
       short_sha,
+      str(max_loops_override) if max_loops_override is not None else "None",
+      str(loop_multiplier),
+      dataset_name,
+      display_label,
     ]
     subprocess.run(cmd, check=True)
   finally:
@@ -1128,6 +1140,7 @@ def compare_runs(
   # =========================================================================
   lines.append("## 1. Correctness Checks\n")
   correctness_errors: list[str] = []
+  correctness_errors_by_run: dict[str, list[str]] = {run_name: [] for run_name, _, _ in all_runs}
 
   for run_name, _, run_map in all_runs:
     for tm_str, res in run_map.items():
@@ -1137,26 +1150,32 @@ def compare_runs(
 
       # 1a. Ground-truth category contradiction
       if cat == "halt" and status == "inf":
-        correctness_errors.append(
-          f"[{run_name}] Ground-truth HALT machine {res['name']} ({tm_str}) proved INF ({res['reason']})!"
-        )
+        err = f"[{run_name}] Ground-truth HALT machine {res['name']} ({tm_str}) proved INF ({res['reason']})!"
+        correctness_errors.append(err)
+        correctness_errors_by_run[run_name].append(err)
       elif cat == "inf" and status == "halt":
-        correctness_errors.append(f"[{run_name}] Ground-truth INF machine {res['name']} ({tm_str}) decided HALT!")
+        err = f"[{run_name}] Ground-truth INF machine {res['name']} ({tm_str}) decided HALT!"
+        correctness_errors.append(err)
+        correctness_errors_by_run[run_name].append(err)
 
       # 1b. Cross-run contradiction against baseline (Halt <-> Inf or halt_score mismatch)
       if base_res and run_name != base_name:
         b_status = base_res["status"]
         if (b_status == "halt" and status == "inf") or (b_status == "inf" and status == "halt"):
-          correctness_errors.append(
+          err = (
             f"[{run_name} vs {base_name}] Decision flip on {res['name']} ({tm_str}): "
             f"{base_name}={b_status} vs {run_name}={status} ({res['reason']})"
           )
+          correctness_errors.append(err)
+          correctness_errors_by_run[run_name].append(err)
         elif b_status == "halt" and status == "halt":
           if not scores_consistent(base_res["halt_score"], res["halt_score"]):
-            correctness_errors.append(
+            err = (
               f"[{run_name} vs {base_name}] Halt score mismatch on {res['name']} ({tm_str}): "
               f"{base_name}={base_res['halt_score'].get('str')} vs {run_name}={res['halt_score'].get('str')}"
             )
+            correctness_errors.append(err)
+            correctness_errors_by_run[run_name].append(err)
 
   if not correctness_errors:
     lines.append(
@@ -1270,6 +1289,7 @@ def compare_runs(
   )
   lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
 
+  runtime_summary: dict[str, Any] = {}
   for run_name, _, run_map in all_runs:
     common_tms = [
       tm_str
@@ -1277,6 +1297,15 @@ def compare_runs(
       if br["status"] in ("halt", "inf") and run_map.get(tm_str, {}).get("status") in ("halt", "inf")
     ]
     if not common_tms:
+      runtime_summary[run_name] = {
+        "common_decided": 0,
+        "base_sim_us": 0,
+        "cand_sim_us": 0,
+        "cand_eval_us": 0,
+        "base_loops": 0,
+        "cand_loops": 0,
+        "speedup": 1.0,
+      }
       lines.append(f"| `{run_name}` | 0 | N/A | N/A | N/A | N/A | N/A |")
       continue
 
@@ -1284,8 +1313,19 @@ def compare_runs(
     cand_sim_us = sum(run_map[t]["sim_time_us"] for t in common_tms)
     cand_eval_us = sum(run_map[t]["eval_time_us"] for t in common_tms)
     cand_geomean_ms = _geomean([run_map[t]["sim_time_us"] for t in common_tms]) / 1000.0
+    base_loops = sum(base_by_tm[t]["total_loops"] for t in common_tms)
     cand_loops = sum(run_map[t]["total_loops"] for t in common_tms)
     speedup = (base_sim_us / cand_sim_us) if cand_sim_us > 0 else 1.0
+
+    runtime_summary[run_name] = {
+      "common_decided": len(common_tms),
+      "base_sim_us": base_sim_us,
+      "cand_sim_us": cand_sim_us,
+      "cand_eval_us": cand_eval_us,
+      "base_loops": base_loops,
+      "cand_loops": cand_loops,
+      "speedup": speedup,
+    }
 
     lines.append(
       f"| `{run_name}` | {len(common_tms):_} | {cand_sim_us / 1e6:.2f}s | {cand_eval_us / 1e6:.2f}s | "
@@ -1300,6 +1340,7 @@ def compare_runs(
   )
   lines.append("| :--- | ---: | ---: | ---: | ---: | :---: |")
 
+  undecided_summary: dict[str, Any] = {}
   for run_name, _, run_map in all_runs:
     unk_tms = [
       tm_str
@@ -1307,13 +1348,29 @@ def compare_runs(
       if br["status"] == "unknown" and run_map.get(tm_str, {}).get("status") == "unknown"
     ]
     if not unk_tms:
+      undecided_summary[run_name] = {
+        "undecided_count": 0,
+        "reached_count": 0,
+        "common_milestones": 0,
+        "base_ms_time_us": 0,
+        "cand_ms_time_us": 0,
+        "base_ms_loops": 0,
+        "cand_ms_loops": 0,
+        "span_gt": 0,
+        "span_eq": 0,
+        "span_lt": 0,
+      }
       lines.append(f"| `{run_name}` | 0 | N/A | N/A | N/A | N/A |")
       continue
 
     reached = [t for t in unk_tms if run_map[t].get("milestone_reached")]
     common_ms = [t for t in unk_tms if base_by_tm[t].get("milestone_reached") and run_map[t].get("milestone_reached")]
-    ms_time_s = sum(run_map[t]["milestone_time_us"] or 0 for t in common_ms) / 1e6
-    ms_loops = sum(run_map[t]["milestone_loops"] or 0 for t in common_ms)
+    base_ms_time_us = sum(base_by_tm[t]["milestone_time_us"] or 0 for t in common_ms)
+    cand_ms_time_us = sum(run_map[t]["milestone_time_us"] or 0 for t in common_ms)
+    base_ms_loops = sum(base_by_tm[t]["milestone_loops"] or 0 for t in common_ms)
+    cand_ms_loops = sum(run_map[t]["milestone_loops"] or 0 for t in common_ms)
+    ms_time_s = cand_ms_time_us / 1e6
+    ms_loops = cand_ms_loops
 
     span_gt = 0
     span_eq = 0
@@ -1327,6 +1384,19 @@ def compare_runs(
           span_lt += 1
         else:
           span_eq += 1
+
+    undecided_summary[run_name] = {
+      "undecided_count": len(unk_tms),
+      "reached_count": len(reached),
+      "common_milestones": len(common_ms),
+      "base_ms_time_us": base_ms_time_us,
+      "cand_ms_time_us": cand_ms_time_us,
+      "base_ms_loops": base_ms_loops,
+      "cand_ms_loops": cand_ms_loops,
+      "span_gt": span_gt,
+      "span_eq": span_eq,
+      "span_lt": span_lt,
+    }
 
     pct = (100.0 * len(reached) / len(unk_tms)) if unk_tms else 0.0
     lines.append(
@@ -1538,15 +1608,362 @@ def compare_runs(
       lines.append(f"- ... and {len(more_failed_details) - 30} more TMs with more failed proofs.")
     lines.append("")
 
+  # Build per-candidate comparison metrics and verdicts
+  base_cov = coverage_summary[base_name]
+  base_wide = wide_summary[base_name]
+  base_fp = failed_proofs_summary[base_name]
+
+  comparisons: dict[str, dict[str, Any]] = {}
+  for run_name, _, _ in all_runs[1:]:
+    cov = coverage_summary[run_name]
+    rt = runtime_summary[run_name]
+    unk = undecided_summary[run_name]
+    wd = wide_summary[run_name]
+    fp = failed_proofs_summary[run_name]
+    metrics = {
+      "candidate": run_name,
+      "baseline": base_name,
+      "correctness_errors": len(correctness_errors_by_run[run_name]),
+      "exceptions": cov["exceptions"],
+      "base_exceptions": base_cov["exceptions"],
+      "decided": cov["decided"],
+      "base_decided": base_cov["decided"],
+      "newly_decided": len(cov["newly_decided"]),
+      "lost_decisions": len(cov["lost_decisions"]),
+      "common_decided": rt["common_decided"],
+      "base_sim_us": rt["base_sim_us"],
+      "cand_sim_us": rt["cand_sim_us"],
+      "speedup": rt["speedup"],
+      "base_loops": rt["base_loops"],
+      "cand_loops": rt["cand_loops"],
+      "undecided_count": unk["undecided_count"],
+      "common_milestones": unk["common_milestones"],
+      "base_ms_time_us": unk["base_ms_time_us"],
+      "cand_ms_time_us": unk["cand_ms_time_us"],
+      "base_ms_loops": unk["base_ms_loops"],
+      "cand_ms_loops": unk["cand_ms_loops"],
+      "span_gt": unk["span_gt"],
+      "span_eq": unk["span_eq"],
+      "span_lt": unk["span_lt"],
+      "wide_tms": wd["wide_tms"],
+      "base_wide_tms": base_wide["wide_tms"],
+      "fixed_wide": len(wd["fixed_wide"]),
+      "new_wide": len(wd["new_wide"]),
+      "failed_proofs_tms": fp["tms_with_failed_proofs"],
+      "base_failed_proofs_tms": base_fp["tms_with_failed_proofs"],
+    }
+    metrics["verdict_info"] = evaluate_verdict(metrics)
+    comparisons[run_name] = metrics
+
+  if comparisons:
+    verdict_lines = ["## Summary & Verdict\n"]
+    for run_name, m in comparisons.items():
+      vi = m["verdict_info"]
+      verdict_lines.append(f"- **`{run_name}` vs `{base_name}`**: **{vi['verdict']}** — {vi['reason']}")
+    verdict_lines.append("")
+    # Insert right after the report header metadata (first 3 lines)
+    lines = lines[:3] + verdict_lines + lines[3:]
+
   report_md = "\n".join(lines)
   summary = {
+    "baseline": base_name,
+    "dataset": baseline_meta.get("dataset", "unknown"),
+    "num_tms": len(baseline_results),
     "correctness_passed": len(correctness_errors) == 0,
     "correctness_errors": correctness_errors,
     "coverage": coverage_summary,
+    "runtime": runtime_summary,
+    "undecided": undecided_summary,
     "wide_intervals": wide_summary,
     "failed_proofs": failed_proofs_summary,
+    "comparisons": comparisons,
   }
   return summary, report_md
+
+
+def _pct_change(cand: float, base: float) -> float:
+  if base <= 0:
+    return 0.0
+  return 100.0 * (cand - base) / base
+
+
+def evaluate_verdict(
+  metrics: dict[str, Any],
+  noise_tol: float = NOISE_TOLERANCE,
+) -> dict[str, Any]:
+  """Evaluate a candidate vs baseline comparison into a 4-state verdict.
+
+  States:
+    - REGRESSION: Any hard gate failed (correctness errors, new exceptions, lost decisions,
+      >5% runtime regression, >5% milestone loops/time regression, or net negative max-span).
+    - MIXED: No hard failures, but at least one soft warning (more wide BigIntervals or
+      more TMs with failed proofs).
+    - IMPROVED: No hard failures, no soft warnings, and at least one improvement.
+    - NEUTRAL: No hard failures, no soft warnings, and no significant improvement.
+  """
+  hard_failures: list[str] = []
+  soft_warnings: list[str] = []
+  improvements: list[str] = []
+
+  if metrics["correctness_errors"] > 0:
+    hard_failures.append(f"{metrics['correctness_errors']} correctness error(s)")
+
+  exc_delta = metrics["exceptions"] - metrics["base_exceptions"]
+  if exc_delta > 0:
+    hard_failures.append(f"+{exc_delta} exception(s)")
+  elif exc_delta < 0:
+    improvements.append(f"exceptions {exc_delta:+d}")
+
+  if metrics["lost_decisions"] > 0:
+    hard_failures.append(f"-{metrics['lost_decisions']} lost decision(s)")
+  if metrics["newly_decided"] > 0:
+    improvements.append(f"decided +{metrics['newly_decided']}")
+
+  if metrics["common_decided"] > 0 and metrics["base_sim_us"] > 0:
+    ratio = metrics["cand_sim_us"] / metrics["base_sim_us"]
+    if ratio > 1.0 + noise_tol:
+      hard_failures.append(
+        f"runtime {metrics['speedup']:.2f}x ({_pct_change(metrics['cand_sim_us'], metrics['base_sim_us']):+.1f}%)"
+      )
+    elif ratio < 1.0 - noise_tol:
+      improvements.append(f"runtime {metrics['speedup']:.2f}x")
+
+  if metrics["common_decided"] > 0 and metrics["base_loops"] > 0:
+    loops_ratio = metrics["cand_loops"] / metrics["base_loops"]
+    if loops_ratio < 1.0 - noise_tol:
+      improvements.append(f"loops {_pct_change(metrics['cand_loops'], metrics['base_loops']):+.1f}%")
+
+  if metrics["common_milestones"] > 0:
+    ms_loops_improved = False
+    if metrics["base_ms_loops"] > 0:
+      ms_loops_ratio = metrics["cand_ms_loops"] / metrics["base_ms_loops"]
+      if ms_loops_ratio > 1.0 + noise_tol:
+        hard_failures.append(f"milestone loops {_pct_change(metrics['cand_ms_loops'], metrics['base_ms_loops']):+.1f}%")
+      elif ms_loops_ratio < 1.0 - noise_tol:
+        improvements.append(f"milestones {_pct_change(metrics['cand_ms_loops'], metrics['base_ms_loops']):+.1f}% loops")
+        ms_loops_improved = True
+    if metrics["base_ms_time_us"] > 0:
+      ms_time_ratio = metrics["cand_ms_time_us"] / metrics["base_ms_time_us"]
+      if ms_time_ratio > 1.0 + noise_tol:
+        hard_failures.append(
+          f"milestone time {_pct_change(metrics['cand_ms_time_us'], metrics['base_ms_time_us']):+.1f}%"
+        )
+      elif ms_time_ratio < 1.0 - noise_tol and not ms_loops_improved:
+        improvements.append(
+          f"milestones {_pct_change(metrics['cand_ms_time_us'], metrics['base_ms_time_us']):+.1f}% time"
+        )
+
+  if metrics["span_lt"] > metrics["span_gt"]:
+    hard_failures.append(f"max-span +{metrics['span_gt']}/-{metrics['span_lt']}")
+  elif metrics["span_gt"] > metrics["span_lt"]:
+    improvements.append(f"max-span +{metrics['span_gt']}/-{metrics['span_lt']}")
+
+  wide_delta = metrics["wide_tms"] - metrics["base_wide_tms"]
+  if wide_delta > 0:
+    soft_warnings.append(f"wide intervals +{wide_delta}")
+  elif wide_delta < 0:
+    improvements.append(f"wide intervals {wide_delta:+d}")
+
+  fp_delta = metrics["failed_proofs_tms"] - metrics["base_failed_proofs_tms"]
+  if fp_delta > 0:
+    soft_warnings.append(f"failed-proof TMs +{fp_delta}")
+  elif fp_delta < 0:
+    improvements.append(f"failed-proof TMs {fp_delta:+d}")
+
+  if hard_failures:
+    verdict = "REGRESSION"
+    reason = "; ".join(hard_failures)
+  elif soft_warnings:
+    verdict = "MIXED"
+    parts = [f"warnings: {', '.join(soft_warnings)}"]
+    if improvements:
+      parts.append(f"improvements: {', '.join(improvements)}")
+    reason = "; ".join(parts)
+  elif improvements:
+    verdict = "IMPROVED"
+    reason = ", ".join(improvements)
+  else:
+    verdict = "NEUTRAL"
+    reason = "no significant change"
+
+  return {
+    "verdict": verdict,
+    "reason": reason,
+    "hard_failures": hard_failures,
+    "soft_warnings": soft_warnings,
+    "improvements": improvements,
+  }
+
+
+def _should_use_color(color_mode: str = "auto") -> bool:
+  if color_mode == "always":
+    return True
+  if color_mode == "never" or os.environ.get("NO_COLOR") is not None:
+    return False
+  return sys.stdout.isatty()
+
+
+def _colorize(text: str, status: str, use_color: bool) -> str:
+  if not use_color:
+    return text
+  codes = {
+    "green": "\033[32m",
+    "yellow": "\033[33m",
+    "red": "\033[31m",
+    "bold_green": "\033[1;32m",
+    "bold_yellow": "\033[1;33m",
+    "bold_red": "\033[1;31m",
+  }
+  code = codes.get(status, "")
+  return f"{code}{text}\033[0m" if code else text
+
+
+def format_cli_summary(
+  summary: dict[str, Any],
+  report_path: Path | None = None,
+  use_color: bool = False,
+  noise_tol: float = NOISE_TOLERANCE,
+) -> str:
+  """Render a concise, colored command-line summary of key metrics and verdict."""
+  base_name = summary.get("baseline", "baseline")
+  dataset = summary.get("dataset", "unknown")
+  num_tms = summary.get("num_tms", 0)
+  comparisons = summary.get("comparisons", {})
+
+  out: list[str] = []
+
+  def _fmt_line(status: str, label: str, value: str) -> str:
+    tag = {"green": "[+]", "yellow": "[=]", "red": "[-]"}[status]
+    line = f"  {tag} {label:<22} {value}"
+    return _colorize(line, status, use_color)
+
+  for cand_name, m in comparisons.items():
+    out.append(f"=== Benchmark Summary: {base_name} vs {cand_name} ({dataset}, {num_tms:_} TMs) ===")
+
+    # 1. Correctness
+    c_err = m["correctness_errors"]
+    c_status = "green" if c_err == 0 else "red"
+    out.append(_fmt_line(c_status, "Correctness:", f"{c_err} errors"))
+
+    # 2. Exceptions
+    exc_delta = m["exceptions"] - m["base_exceptions"]
+    exc_status = "green" if exc_delta < 0 else ("red" if exc_delta > 0 else "yellow")
+    out.append(_fmt_line(exc_status, "Exceptions:", f"{m['exceptions']} (base: {m['base_exceptions']})"))
+
+    # 3. Decided TMs
+    if m["lost_decisions"] > 0:
+      dec_status = "red"
+    elif m["newly_decided"] > 0:
+      dec_status = "green"
+    else:
+      dec_status = "yellow"
+    out.append(
+      _fmt_line(
+        dec_status,
+        "Decided TMs:",
+        f"{m['decided']:_} (+{m['newly_decided']:_} / -{m['lost_decisions']:_})",
+      )
+    )
+
+    # 4. Decided Runtime
+    if m["common_decided"] > 0 and m["base_sim_us"] > 0:
+      rt_ratio = m["cand_sim_us"] / m["base_sim_us"]
+      rt_status = "green" if rt_ratio < 1.0 - noise_tol else ("red" if rt_ratio > 1.0 + noise_tol else "yellow")
+      rt_val = f"{m['cand_sim_us'] / 1e6:.2f}s vs {m['base_sim_us'] / 1e6:.2f}s ({m['speedup']:.2f}x)"
+    else:
+      rt_status = "yellow"
+      rt_val = "N/A"
+    out.append(_fmt_line(rt_status, "Decided Runtime:", rt_val))
+
+    # 5. Decided Loops
+    if m["common_decided"] > 0 and m["base_loops"] > 0:
+      lp_ratio = m["cand_loops"] / m["base_loops"]
+      lp_pct = _pct_change(m["cand_loops"], m["base_loops"])
+      lp_status = "green" if lp_ratio < 1.0 - noise_tol else ("red" if lp_ratio > 1.0 + noise_tol else "yellow")
+      lp_val = f"{m['cand_loops']:_} vs {m['base_loops']:_} ({lp_pct:+.1f}%)"
+    else:
+      lp_status = "yellow"
+      lp_val = "N/A"
+    out.append(_fmt_line(lp_status, "Decided Loops:", lp_val))
+
+    # 6. Undecided Milestones
+    if m["common_milestones"] > 0:
+      ms_l_ratio = (m["cand_ms_loops"] / m["base_ms_loops"]) if m["base_ms_loops"] > 0 else 1.0
+      ms_t_ratio = (m["cand_ms_time_us"] / m["base_ms_time_us"]) if m["base_ms_time_us"] > 0 else 1.0
+      ms_l_pct = _pct_change(m["cand_ms_loops"], m["base_ms_loops"])
+      if ms_l_ratio > 1.0 + noise_tol or ms_t_ratio > 1.0 + noise_tol:
+        ms_status = "red"
+      elif ms_l_ratio < 1.0 - noise_tol or ms_t_ratio < 1.0 - noise_tol:
+        ms_status = "green"
+      else:
+        ms_status = "yellow"
+      ms_val = (
+        f"{m['cand_ms_loops']:_} vs {m['base_ms_loops']:_} loops ({ms_l_pct:+.1f}%), "
+        f"{m['cand_ms_time_us'] / 1e6:.2f}s vs {m['base_ms_time_us'] / 1e6:.2f}s (n={m['common_milestones']})"
+      )
+    else:
+      ms_status = "yellow"
+      ms_val = "N/A"
+    out.append(_fmt_line(ms_status, "Undecided Milestones:", ms_val))
+
+    # 7. Undecided Max-Span
+    if m["undecided_count"] > 0:
+      sp_status = "green" if m["span_gt"] > m["span_lt"] else ("red" if m["span_lt"] > m["span_gt"] else "yellow")
+      sp_val = f"+{m['span_gt']} / ={m['span_eq']} / -{m['span_lt']}"
+    else:
+      sp_status = "yellow"
+      sp_val = "N/A"
+    out.append(_fmt_line(sp_status, "Undecided Max-Span:", sp_val))
+
+    # 8. Wide BigIntervals (warning if worse)
+    wd_delta = m["wide_tms"] - m["base_wide_tms"]
+    wd_status = "green" if wd_delta < 0 else ("red" if wd_delta > 0 else "yellow")
+    wd_val = f"{m['wide_tms']} vs {m['base_wide_tms']} (-{m['fixed_wide']} fixed / +{m['new_wide']} new)"
+    if wd_delta > 0:
+      wd_val += " [warning]"
+    out.append(_fmt_line(wd_status, "Wide BigIntervals:", wd_val))
+
+    # 9. Failed Proofs (TMs only)
+    fp_delta = m["failed_proofs_tms"] - m["base_failed_proofs_tms"]
+    fp_status = "green" if fp_delta < 0 else ("red" if fp_delta > 0 else "yellow")
+    fp_val = f"{m['failed_proofs_tms']} vs {m['base_failed_proofs_tms']} TMs ({fp_delta:+d})"
+    if fp_delta > 0:
+      fp_val += " [warning]"
+    out.append(_fmt_line(fp_status, "Failed Proofs (TMs):", fp_val))
+
+    # Verdict
+    vi = m["verdict_info"]
+    v_color = {
+      "IMPROVED": "bold_green",
+      "NEUTRAL": "bold_yellow",
+      "MIXED": "bold_yellow",
+      "REGRESSION": "bold_red",
+    }[vi["verdict"]]
+    out.append("")
+    out.append(_colorize(f"Verdict: {vi['verdict']}", v_color, use_color) + f" ({vi['reason']})")
+    out.append("")
+
+  if report_path is not None:
+    out.append(f"Full report: {report_path}")
+
+  return "\n".join(out)
+
+
+def _default_report_path(prefix: str, label: str) -> Path:
+  timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+  return RESULTS_DIR / f"{timestamp}_{prefix}_{_safe_slug(label)}.md"
+
+
+def _save_and_print_report(
+  summary: dict[str, Any],
+  report_md: str,
+  report_path: Path,
+  color_mode: str = "auto",
+) -> None:
+  report_path.parent.mkdir(parents=True, exist_ok=True)
+  report_path.write_text(report_md, encoding="utf-8")
+  use_color = _should_use_color(color_mode)
+  print("\n" + format_cli_summary(summary, report_path=report_path, use_color=use_color))
 
 
 def _resolve_config_names(configs_arg: str | None, group_arg: str | None) -> list[BenchConfig]:
@@ -1571,27 +1988,56 @@ def _resolve_config_names(configs_arg: str | None, group_arg: str | None) -> lis
   return [CONFIG_PRESETS[n] for n in names]
 
 
-def main(argv: list[str] | None = None) -> int:
-  parser = argparse.ArgumentParser(description="Macro Simulator Regression & Benchmark System")
-  subparsers = parser.add_subparsers(dest="subcommand", required=True)
-
-  default_jobs = max(1, (os.cpu_count() or 2) - 1)
-  # Subcommand: run
-  p_run = subparsers.add_parser("run", help="Run benchmark configurations or git snapshots on a dataset")
-  p_run.add_argument("--dataset", default="fast", help="Dataset name ('fast', 'full') or path to .jsonl")
-  p_run.add_argument("--config", help=f"Comma-separated config names: {list(CONFIG_PRESETS.keys())}")
-  p_run.add_argument("--preset-group", help=f"Preset group: {list(PRESET_GROUPS.keys())}")
-  p_run.add_argument("--git-ref", help="Optional git commit/tag/branch to benchmark via git worktree")
-  p_run.add_argument("--undecided-mode", choices=["both", "milestone", "full"], default="both")
-  p_run.add_argument("--max-loops", type=int, default=None, help="Override per-TM max_loops")
-  p_run.add_argument(
+def _add_common_run_args(p: argparse.ArgumentParser, default_jobs: int) -> None:
+  p.add_argument("--dataset", default="fast", help="Dataset name ('fast', 'full') or path to .jsonl [default: fast]")
+  p.add_argument("--full", action="store_true", help="Shorthand for --dataset full")
+  p.add_argument("--undecided-mode", choices=["both", "milestone", "full"], default="both")
+  p.add_argument("--max-loops", type=int, default=None, help="Override per-TM max_loops")
+  p.add_argument(
     "--loop-multiplier",
     type=float,
     default=1.0,
     help="Multiply per-TM max_loops budget by this factor [default: 1.0]",
   )
-  p_run.add_argument("--time-limit", type=float, default=15.0, help="Per-TM timeout in seconds [default: 15.0]")
-  p_run.add_argument("-j", "--jobs", type=int, default=default_jobs, help="Parallel worker processes")
+  p.add_argument("--time-limit", type=float, default=15.0, help="Per-TM timeout in seconds [default: 15.0]")
+  p.add_argument("-j", "--jobs", type=int, default=default_jobs, help="Parallel worker processes")
+
+
+def main(argv: list[str] | None = None) -> int:
+  parser = argparse.ArgumentParser(description="Macro Simulator Regression & Benchmark System")
+  subparsers = parser.add_subparsers(dest="subcommand", required=True)
+
+  default_jobs = max(1, (os.cpu_count() or 2) - 1)
+
+  # Subcommand: feature (default vs default + simulator feature flags)
+  p_feat = subparsers.add_parser(
+    "feature",
+    help="Compare default vs enabling/toggling simulator feature flags (e.g. feature --exp-zero-exponents-start)",
+  )
+  _add_common_run_args(p_feat, default_jobs)
+  p_feat.add_argument("--markdown", type=Path, help="Optional path to save full Markdown report")
+  p_feat.add_argument("--color", choices=["auto", "always", "never"], default="auto")
+
+  # Subcommand: diff (compare two code revisions, default: HEAD vs working tree)
+  p_diff = subparsers.add_parser(
+    "diff",
+    help="Compare two code revisions using default config (default: HEAD vs unsubmitted working tree)",
+  )
+  p_diff.add_argument(
+    "refs",
+    nargs="*",
+    help="0 refs: HEAD vs working tree; 1 ref: <base> vs working tree; 2 refs: <base> vs <cand>",
+  )
+  _add_common_run_args(p_diff, default_jobs)
+  p_diff.add_argument("--markdown", type=Path, help="Optional path to save full Markdown report")
+  p_diff.add_argument("--color", choices=["auto", "always", "never"], default="auto")
+
+  # Subcommand: run
+  p_run = subparsers.add_parser("run", help="Run benchmark configurations or git snapshots on a dataset")
+  _add_common_run_args(p_run, default_jobs)
+  p_run.add_argument("--config", help=f"Comma-separated config names: {list(CONFIG_PRESETS.keys())}")
+  p_run.add_argument("--preset-group", help=f"Preset group: {list(PRESET_GROUPS.keys())}")
+  p_run.add_argument("--git-ref", help="Optional git commit/tag/branch to benchmark via git worktree")
   p_run.add_argument("--debug-reprove", action="store_true", default=False, help="Enable --debug-reprove in prover")
   p_run.add_argument("--out", type=Path, help="Explicit output .jsonl.gz path (when running a single config)")
 
@@ -1599,11 +2045,12 @@ def main(argv: list[str] | None = None) -> int:
   p_cmp = subparsers.add_parser("compare", help="Compare saved benchmark result files")
   p_cmp.add_argument("baseline", type=Path, help="Baseline result .jsonl[.gz] file")
   p_cmp.add_argument("candidates", nargs="+", type=Path, help="Candidate result .jsonl[.gz] file(s)")
-  p_cmp.add_argument("--markdown", type=Path, help="Optional path to save Markdown report")
+  p_cmp.add_argument("--markdown", type=Path, help="Optional path to save full Markdown report")
+  p_cmp.add_argument("--color", choices=["auto", "always", "never"], default="auto")
 
   # Subcommand: matrix
   p_mat = subparsers.add_parser("matrix", help="Run multiple configs/snapshots and compare side-by-side")
-  p_mat.add_argument("--dataset", default="fast", help="Dataset name ('fast', 'full') or path to .jsonl")
+  _add_common_run_args(p_mat, default_jobs)
   p_mat.add_argument("--config", help="Comma-separated config names")
   p_mat.add_argument(
     "--preset-group",
@@ -1612,23 +2059,119 @@ def main(argv: list[str] | None = None) -> int:
   )
   p_mat.add_argument("--git-refs", help="Optional comma-separated git refs to include in comparison")
   p_mat.add_argument("--baseline-config", default=None, help="Which config to use as baseline (defaults to first)")
-  p_mat.add_argument("--undecided-mode", choices=["both", "milestone", "full"], default="both")
-  p_mat.add_argument("--max-loops", type=int, default=None, help="Override per-TM max_loops")
-  p_mat.add_argument(
-    "--loop-multiplier",
-    type=float,
-    default=1.0,
-    help="Multiply per-TM max_loops budget by this factor [default: 1.0]",
-  )
-  p_mat.add_argument("--time-limit", type=float, default=15.0, help="Per-TM timeout in seconds")
-  p_mat.add_argument("-j", "--jobs", type=int, default=default_jobs, help="Parallel worker processes")
   p_mat.add_argument("--debug-reprove", action="store_true", default=False, help="Enable --debug-reprove in prover")
-  p_mat.add_argument("--markdown", type=Path, help="Optional path to save Markdown report")
+  p_mat.add_argument("--markdown", type=Path, help="Optional path to save full Markdown report")
+  p_mat.add_argument("--color", choices=["auto", "always", "never"], default="auto")
 
-  args = parser.parse_args(argv)
+  args, unknown_args = parser.parse_known_args(argv)
+  if args.subcommand not in ("feature", "diff") and unknown_args:
+    parser.error(f"unrecognized arguments: {' '.join(unknown_args)}")
 
-  if args.subcommand == "run":
-    dataset_path, entries = load_dataset(args.dataset)
+  if args.subcommand == "feature":
+    sim_flags = list(unknown_args)
+    if sim_flags and sim_flags[0] == "--":
+      sim_flags = sim_flags[1:]
+    if not sim_flags:
+      parser.error("feature requires at least one simulator flag (e.g. --exp-zero-exponents-start)")
+    cand_cfg = BenchConfig.from_flags(sim_flags)
+    base_cfg = CONFIG_PRESETS["default"]
+    dataset_arg = "full" if args.full else args.dataset
+    dataset_path, entries = load_dataset(dataset_arg)
+    dataset_name = dataset_path.stem.removesuffix(".jsonl")
+
+    print(f"Running baseline '{base_cfg.name}' on {len(entries)} TMs ({dataset_name}, jobs={args.jobs})...")
+    _, base_meta, base_res = run_benchmark_config(
+      entries=entries,
+      config=base_cfg,
+      dataset_name=dataset_name,
+      undecided_mode=args.undecided_mode,
+      max_loops_override=args.max_loops,
+      time_limit_sec=args.time_limit,
+      jobs=args.jobs,
+      loop_multiplier=args.loop_multiplier,
+    )
+    print(f"Running candidate '{cand_cfg.name}' on {len(entries)} TMs ({dataset_name}, jobs={args.jobs})...")
+    _, cand_meta, cand_res = run_benchmark_config(
+      entries=entries,
+      config=cand_cfg,
+      dataset_name=dataset_name,
+      undecided_mode=args.undecided_mode,
+      max_loops_override=args.max_loops,
+      time_limit_sec=args.time_limit,
+      jobs=args.jobs,
+      loop_multiplier=args.loop_multiplier,
+    )
+    summary, report_md = compare_runs(base_meta, base_res, [(cand_meta, cand_res)])
+    report_path = args.markdown or _default_report_path("feature", f"{dataset_name}_{cand_cfg.name}")
+    _save_and_print_report(summary, report_md, report_path, color_mode=args.color)
+    return 0 if summary["correctness_passed"] else 1
+
+  elif args.subcommand == "diff":
+    if len(args.refs) > 2:
+      parser.error("diff accepts at most 2 git refs: [base_ref] [cand_ref]")
+    sim_flags = list(unknown_args)
+    if sim_flags and sim_flags[0] == "--":
+      sim_flags = sim_flags[1:]
+    cfg = BenchConfig.from_flags(sim_flags) if sim_flags else CONFIG_PRESETS["default"]
+    dataset_arg = "full" if args.full else args.dataset
+    dataset_path, entries = load_dataset(dataset_arg)
+    dataset_name = dataset_path.stem.removesuffix(".jsonl")
+
+    base_ref = args.refs[0] if len(args.refs) >= 1 else "HEAD"
+    cand_ref = args.refs[1] if len(args.refs) == 2 else None
+
+    base_label = f"{cfg.name}@{base_ref}"
+    print(f"Running baseline '{base_label}' on {len(entries)} TMs ({dataset_name}, jobs={args.jobs})...")
+    _, base_meta, base_res = run_git_snapshot(
+      git_ref=base_ref,
+      dataset_path=dataset_path,
+      config=cfg,
+      undecided_mode=args.undecided_mode,
+      max_loops_override=args.max_loops,
+      time_limit_sec=args.time_limit,
+      jobs=args.jobs,
+      loop_multiplier=args.loop_multiplier,
+      config_label=base_label,
+    )
+
+    if cand_ref is None:
+      cand_label = f"{cfg.name}@working"
+      print(f"Running candidate '{cand_label}' on {len(entries)} TMs ({dataset_name}, jobs={args.jobs})...")
+      _, cand_meta, cand_res = run_benchmark_config(
+        entries=entries,
+        config=cfg,
+        dataset_name=dataset_name,
+        undecided_mode=args.undecided_mode,
+        max_loops_override=args.max_loops,
+        time_limit_sec=args.time_limit,
+        jobs=args.jobs,
+        loop_multiplier=args.loop_multiplier,
+        config_label=cand_label,
+      )
+    else:
+      cand_label = f"{cfg.name}@{cand_ref}"
+      print(f"Running candidate '{cand_label}' on {len(entries)} TMs ({dataset_name}, jobs={args.jobs})...")
+      _, cand_meta, cand_res = run_git_snapshot(
+        git_ref=cand_ref,
+        dataset_path=dataset_path,
+        config=cfg,
+        undecided_mode=args.undecided_mode,
+        max_loops_override=args.max_loops,
+        time_limit_sec=args.time_limit,
+        jobs=args.jobs,
+        loop_multiplier=args.loop_multiplier,
+        config_label=cand_label,
+      )
+
+    summary, report_md = compare_runs(base_meta, base_res, [(cand_meta, cand_res)])
+    cand_tag = cand_ref or "working"
+    report_path = args.markdown or _default_report_path("diff", f"{dataset_name}_{base_ref}_vs_{cand_tag}")
+    _save_and_print_report(summary, report_md, report_path, color_mode=args.color)
+    return 0 if summary["correctness_passed"] else 1
+
+  elif args.subcommand == "run":
+    dataset_arg = "full" if args.full else args.dataset
+    dataset_path, entries = load_dataset(dataset_arg)
     dataset_name = dataset_path.stem.removesuffix(".jsonl")
     configs = _resolve_config_names(args.config, args.preset_group)
     if args.debug_reprove:
@@ -1640,9 +2183,11 @@ def main(argv: list[str] | None = None) -> int:
           dataset_path=dataset_path,
           config=cfg,
           undecided_mode=args.undecided_mode,
+          max_loops_override=args.max_loops,
           time_limit_sec=args.time_limit,
           jobs=args.jobs,
           out_path=args.out if len(configs) == 1 else None,
+          loop_multiplier=args.loop_multiplier,
         )
       else:
         run_benchmark_config(
@@ -1662,14 +2207,13 @@ def main(argv: list[str] | None = None) -> int:
     base_meta, base_res = load_run_results(args.baseline)
     cands = [load_run_results(p) for p in args.candidates]
     summary, report_md = compare_runs(base_meta, base_res, cands)
-    print(report_md)
-    if args.markdown:
-      args.markdown.parent.mkdir(parents=True, exist_ok=True)
-      args.markdown.write_text(report_md, encoding="utf-8")
+    report_path = args.markdown or _default_report_path("compare", base_meta.get("config_name", "baseline"))
+    _save_and_print_report(summary, report_md, report_path, color_mode=args.color)
     return 0 if summary["correctness_passed"] else 1
 
   elif args.subcommand == "matrix":
-    dataset_path, entries = load_dataset(args.dataset)
+    dataset_arg = "full" if args.full else args.dataset
+    dataset_path, entries = load_dataset(dataset_arg)
     dataset_name = dataset_path.stem.removesuffix(".jsonl")
     preset_group = args.preset_group if (args.preset_group is not None or args.config is not None) else "core"
     configs = _resolve_config_names(args.config, preset_group)
@@ -1713,8 +2257,10 @@ def main(argv: list[str] | None = None) -> int:
             dataset_path=dataset_path,
             config=snap_cfg,
             undecided_mode=args.undecided_mode,
+            max_loops_override=args.max_loops,
             time_limit_sec=args.time_limit,
             jobs=args.jobs,
+            loop_multiplier=args.loop_multiplier,
           )
           meta["git_ref"] = ref
           runs.append((meta, res))
@@ -1734,11 +2280,8 @@ def main(argv: list[str] | None = None) -> int:
     base_meta, base_res = runs[base_idx]
     cand_runs = [r for i, r in enumerate(runs) if i != base_idx]
     summary, report_md = compare_runs(base_meta, base_res, cand_runs)
-    print("\n" + report_md)
-    if args.markdown:
-      args.markdown.parent.mkdir(parents=True, exist_ok=True)
-      args.markdown.write_text(report_md, encoding="utf-8")
-      print(f"Saved Markdown report to {args.markdown}")
+    report_path = args.markdown or _default_report_path("matrix", dataset_name)
+    _save_and_print_report(summary, report_md, report_path, color_mode=args.color)
     return 0 if summary["correctness_passed"] else 1
 
   return 0

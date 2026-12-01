@@ -15,15 +15,20 @@ from Benchmark import (
   BenchConfig,
   compare_runs,
   encode_knuth10_interval,
+  evaluate_verdict,
+  format_cli_summary,
   load_dataset,
   load_run_results,
+  parse_simulator_flags,
   run_benchmark_config,
   run_single_tm,
 )
 from Benchmark_Dataset import (
   CandidateTM,
+  add_truth_command,
   iter_green_candidates,
   resolve_block_size_and_profile,
+  select_datasets_from_truth,
   select_diverse_subset,
   write_dataset_jsonl,
 )
@@ -528,6 +533,193 @@ class BenchmarkTest(unittest.TestCase):
     self.assertEqual(fp_cand["total_rules_proven"], 30)
     self.assertEqual(fp_cand["fewer_failed"], ["Improved-TM"])
     self.assertEqual(fp_cand["more_failed"], ["Regressed-TM"])
+
+  def test_parse_simulator_flags_and_bench_config_from_flags(self):
+    # Enable experimental flags and disable default-on flags
+    cfg = BenchConfig.from_flags(["--exp-zero-exponents-start", "--no-const-blocks", "--no-backsymbol", "-l", "2"])
+    self.assertEqual(cfg.prover_level, ProverLevel.EXP)
+    self.assertTrue(cfg.exp_zero_exponents_start)
+    self.assertFalse(cfg.exp_const_blocks)
+    self.assertFalse(cfg.backsymbol)
+    self.assertEqual(cfg.flag_args, ("--exp-zero-exponents-start", "--no-const-blocks", "--no-backsymbol", "-l", "2"))
+
+    opts = cfg.to_options()
+    self.assertEqual(opts.prover_level, ProverLevel.EXP)
+    self.assertTrue(opts.exp_zero_exponents_start)
+    self.assertFalse(opts.exp_const_blocks)
+    self.assertFalse(opts.backsymbol)
+    self.assertFalse(opts.compute_steps)
+
+    # Round-trip through to_dict / from_dict preserves flag_args
+    rt = BenchConfig.from_dict(cfg.to_dict())
+    self.assertEqual(rt, cfg)
+
+    # Leading "--" is stripped cleanly
+    cfg2 = BenchConfig.from_flags(["--", "--only-record-configs"])
+    self.assertTrue(cfg2.only_record_configs)
+    self.assertEqual(cfg2.name, "--only-record-configs")
+
+    # Unknown flags raise ValueError
+    with self.assertRaises(ValueError):
+      parse_simulator_flags(["--totally-fake-flag"])
+
+  def test_evaluate_verdict_four_states(self):
+    base_metrics = {
+      "candidate": "cand",
+      "baseline": "default",
+      "correctness_errors": 0,
+      "exceptions": 0,
+      "base_exceptions": 0,
+      "decided": 100,
+      "base_decided": 100,
+      "newly_decided": 0,
+      "lost_decisions": 0,
+      "common_decided": 100,
+      "base_sim_us": 1_000_000,
+      "cand_sim_us": 1_020_000,  # +2% within +/-5% noise
+      "speedup": 1_000_000 / 1_020_000,
+      "base_loops": 100_000,
+      "cand_loops": 100_000,
+      "undecided_count": 50,
+      "common_milestones": 50,
+      "base_ms_time_us": 1_000_000,
+      "cand_ms_time_us": 1_010_000,  # +1% within +/-5% noise
+      "base_ms_loops": 500_000,
+      "cand_ms_loops": 500_000,
+      "span_gt": 0,
+      "span_eq": 50,
+      "span_lt": 0,
+      "wide_tms": 5,
+      "base_wide_tms": 5,
+      "fixed_wide": 0,
+      "new_wide": 0,
+      "failed_proofs_tms": 10,
+      "base_failed_proofs_tms": 10,
+    }
+
+    # NEUTRAL: within +/-5% noise
+    self.assertEqual(evaluate_verdict(base_metrics)["verdict"], "NEUTRAL")
+
+    # IMPROVED: +2 decided TMs
+    self.assertEqual(evaluate_verdict({**base_metrics, "newly_decided": 2})["verdict"], "IMPROVED")
+
+    # IMPROVED: >5% faster runtime
+    self.assertEqual(
+      evaluate_verdict({**base_metrics, "cand_sim_us": 900_000, "speedup": 1_000_000 / 900_000})["verdict"],
+      "IMPROVED",
+    )
+
+    # MIXED: wide BigIntervals increased (warning, not hard fail)
+    v_mixed_wide = evaluate_verdict({**base_metrics, "newly_decided": 2, "wide_tms": 7, "new_wide": 2})
+    self.assertEqual(v_mixed_wide["verdict"], "MIXED")
+    self.assertIn("wide intervals +2", v_mixed_wide["soft_warnings"])
+
+    # MIXED: TMs with failed proofs increased (warning, not hard fail)
+    v_mixed_fp = evaluate_verdict({**base_metrics, "failed_proofs_tms": 12})
+    self.assertEqual(v_mixed_fp["verdict"], "MIXED")
+    self.assertIn("failed-proof TMs +2", v_mixed_fp["soft_warnings"])
+
+    # REGRESSION: any lost decision (-lost > 0)
+    self.assertEqual(
+      evaluate_verdict({**base_metrics, "newly_decided": 5, "lost_decisions": 1})["verdict"],
+      "REGRESSION",
+    )
+
+    # REGRESSION: correctness error
+    self.assertEqual(evaluate_verdict({**base_metrics, "correctness_errors": 1})["verdict"], "REGRESSION")
+
+    # REGRESSION: new exception
+    self.assertEqual(evaluate_verdict({**base_metrics, "exceptions": 1})["verdict"], "REGRESSION")
+
+    # REGRESSION: >5% slower runtime
+    self.assertEqual(
+      evaluate_verdict({**base_metrics, "cand_sim_us": 1_100_000, "speedup": 1_000_000 / 1_100_000})["verdict"],
+      "REGRESSION",
+    )
+
+    # REGRESSION: >5% slower milestones
+    self.assertEqual(evaluate_verdict({**base_metrics, "cand_ms_loops": 550_000})["verdict"], "REGRESSION")
+
+    # REGRESSION: net negative max-span
+    self.assertEqual(evaluate_verdict({**base_metrics, "span_gt": 2, "span_lt": 5})["verdict"], "REGRESSION")
+
+  def test_format_cli_summary_output_and_color(self):
+    base_meta = {"config_name": "default", "git_sha": "abc1234", "dataset": "fast"}
+    cand_meta = {"config_name": "--exp-zero-exponents-start", "git_sha": "abc1234", "dataset": "fast"}
+    base_rec = {
+      "tm": "1RB1LB_1LA1RZ",
+      "name": "2x2-6-4",
+      "category": "halt",
+      "status": "halt",
+      "reason": "HALT",
+      "sim_time_us": 1000,
+      "eval_time_us": 10,
+      "total_loops": 50,
+      "max_rule_level": 1,
+      "num_rules_proven": 5,
+      "num_failed_proofs": 3,
+      "halt_score": encode_knuth10_interval(4),
+      "max_span": encode_knuth10_interval(4),
+      "milestone_reached": False,
+      "milestone_loops": None,
+      "milestone_time_us": None,
+      "threw_exception": False,
+      "exception_str": "",
+    }
+    cand_rec = {**base_rec, "sim_time_us": 500, "num_failed_proofs": 0}
+    summary, _ = compare_runs(base_meta, [base_rec], [(cand_meta, [cand_rec])])
+
+    plain = format_cli_summary(summary, report_path=Path("/tmp/report.md"), use_color=False)
+    self.assertIn("Failed Proofs (TMs):", plain)
+    self.assertIn("0 vs 1 TMs (-1)", plain)
+    self.assertIn("Verdict: IMPROVED", plain)
+    self.assertIn("Full report: /tmp/report.md", plain)
+    self.assertNotIn("\033[", plain)
+
+    colored = format_cli_summary(summary, report_path=Path("/tmp/report.md"), use_color=True)
+    self.assertIn("\033[32m", colored)
+
+  def test_add_truth_updates_fast_and_full_and_select_keeps_all_in_full(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      tmp_dir = Path(tmp)
+      truth_path = tmp_dir / "truth.jsonl"
+      datasets_dir = tmp_dir / "datasets"
+      datasets_dir.mkdir()
+
+      tms = [
+        ("1RB1LB_1LA1RZ", "2x2-6-4"),
+        ("1RB1RZ_1LB0RC_1LC1LA", "3x2-14-6"),
+        ("1RB0LC_1RC1RB_1RD0LE_1LA1LD_1RZ0LA", "5x2-sample"),
+      ]
+      for tm_str, name in tms:
+        res = add_truth_command(
+          [tm_str],
+          block_size=1,
+          name_override=name,
+          max_loops=200,
+          tape_limit=50,
+          time_limit_sec=2.0,
+          update_datasets=True,
+          truth_path=truth_path,
+          datasets_dir=datasets_dir,
+        )
+        self.assertEqual(len(res), 1)
+
+      _, fast_entries = load_dataset(datasets_dir / "fast.jsonl", truth_path=truth_path)
+      _, full_entries = load_dataset(datasets_dir / "full.jsonl", truth_path=truth_path)
+      self.assertEqual(len(fast_entries), 3)
+      self.assertEqual(len(full_entries), 3)
+
+      # select trims fast to fast_size=2, while full keeps all 3 truth TMs
+      fast_path, full_path, _ = select_datasets_from_truth(
+        fast_size=2,
+        truth_path=truth_path,
+        datasets_dir=datasets_dir,
+      )
+      _, fast_after = load_dataset(fast_path, truth_path=truth_path)
+      _, full_after = load_dataset(full_path, truth_path=truth_path)
+      self.assertEqual(len(fast_after), 2)
+      self.assertEqual(len(full_after), 3)
 
 
 if __name__ == "__main__":
