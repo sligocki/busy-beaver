@@ -73,7 +73,7 @@ def parse_simulator_flags(
   flag_args: list[str] | tuple[str, ...],
   default_prover_level: ProverLevel = ProverLevel.ITERATED,
 ) -> optparse.Values:
-  """Parse simulator/prover/macro CLI flags using Simulator.add_option_group."""
+  """Parse simulator/prover/macro CLI flags and/or bare feature names."""
   cleaned = list(flag_args)
   if cleaned and cleaned[0] == "--":
     cleaned = cleaned[1:]
@@ -81,10 +81,10 @@ def parse_simulator_flags(
   Simulator.add_option_group(parser, default_prover_level=default_prover_level)
   try:
     opts, remaining = parser.parse_args(cleaned)
+    for token in remaining:
+      Features.apply_feature_arg(opts, token)
   except optparse.OptParseError as e:
     raise ValueError(str(e)) from e
-  if remaining:
-    raise ValueError(f"Unrecognized simulator arguments: {remaining}")
   opts.compute_steps = False
   opts.verbose_simulator = False
   opts.verbose_prover = False
@@ -2031,17 +2031,21 @@ def main(argv: list[str] | None = None) -> int:
 
   default_jobs = max(1, (os.cpu_count() or 2) - 1)
 
-  # Subcommand: feature (default vs default + toggled feature flag(s))
+  # Subcommand: feature (default vs default + toggled feature(s) / simulator flags)
   feat_names = ", ".join(f.cli_name for f in Features.FEATURES)
   p_feat = subparsers.add_parser(
     "feature",
-    help="Compare default vs toggling feature flag(s) (e.g. feature mod-iterated, feature no-expint-add)",
-  )
-  p_feat.add_argument(
-    "features",
-    nargs="+",
-    metavar="FEATURE",
-    help=f"Feature name(s) to enable (<name>) or disable (no-<name>). Available: {feat_names} (or all, none).",
+    help="Compare default vs toggling feature(s) or simulator flags (e.g. feature mod-iterated, feature -b)",
+    description=(
+      "Compare default config vs enabling/disabling feature(s) or simulator flags.\n"
+      "Examples:\n"
+      "  Benchmark.py feature mod-iterated\n"
+      "  Benchmark.py feature no-expint-add\n"
+      "  Benchmark.py feature -b\n"
+      "  Benchmark.py feature -l 2 mod-iterated\n\n"
+      f"Available features: {feat_names} (or all, none)."
+    ),
+    formatter_class=argparse.RawDescriptionHelpFormatter,
   )
   _add_common_run_args(p_feat, default_jobs)
   p_feat.add_argument("--markdown", type=Path, help="Optional path to save full Markdown report")
@@ -2093,12 +2097,17 @@ def main(argv: list[str] | None = None) -> int:
   p_mat.add_argument("--color", choices=["auto", "always", "never"], default="auto")
 
   args, unknown_args = parser.parse_known_args(argv)
-  if args.subcommand != "diff" and unknown_args:
+  if args.subcommand not in ("feature", "diff") and unknown_args:
     parser.error(f"unrecognized arguments: {' '.join(unknown_args)}")
 
   if args.subcommand == "feature":
+    sim_flags = list(unknown_args)
+    if sim_flags and sim_flags[0] == "--":
+      sim_flags = sim_flags[1:]
+    if not sim_flags:
+      parser.error("feature requires at least one feature name or simulator flag (e.g. mod-iterated, -b)")
     try:
-      cand_cfg = BenchConfig.from_features(args.features)
+      cand_cfg = BenchConfig.from_flags(sim_flags)
     except ValueError as e:
       parser.error(str(e))
     base_cfg = CONFIG_PRESETS["default"]

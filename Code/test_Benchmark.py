@@ -577,6 +577,14 @@ class BenchmarkTest(unittest.TestCase):
     with self.assertRaises(ValueError):
       parse_simulator_flags(["--totally-fake-flag"])
 
+    # BenchConfig.from_flags accepts bare feature names combined with simulator flags (e.g. -b, -l 2)
+    mixed = BenchConfig.from_flags(["-l", "2", "mod-iterated", "-b", "no-expint-add"])
+    self.assertEqual(mixed.prover_level, ProverLevel.EXP)
+    self.assertFalse(mixed.backsymbol)
+    self.assertTrue(mixed.feature("mod_iterated"))
+    self.assertFalse(mixed.feature("expint_add"))
+    self.assertEqual(mixed.name, "-l 2 mod-iterated -b no-expint-add")
+
     # BenchConfig.from_features supports positional feature names (space- or comma-separated)
     fcfg = BenchConfig.from_features(["mod-iterated", "no-expint-add"])
     self.assertEqual(fcfg.name, "mod-iterated,no-expint-add")
