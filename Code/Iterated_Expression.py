@@ -15,7 +15,7 @@ class IteratedExprGaveUp(Exception):
   pass
 
 
-# Experimental gate for Iterated_Expression.__mod__ (controlled by --exp-mod-iterated).
+# Experimental gate for Iterated_Expression.__mod__ (controlled by -F mod-iterated).
 ALLOW_MOD_ITERATED = False
 
 
@@ -483,7 +483,7 @@ class Iterated_Expression(NatExpr):
       return 0
     if not ALLOW_MOD_ITERATED:
       raise IteratedExprGaveUp(
-        f"Iterated_Expression mod is disabled (pass --exp-mod-iterated to enable): {self} % {other}"
+        f"Iterated_Expression mod is disabled (pass -F mod-iterated to enable): {self} % {other}"
       )
     if not self.is_const:
       raise IteratedExprGaveUp(f"Cannot mod non-const Iterated_Expression: {self}")

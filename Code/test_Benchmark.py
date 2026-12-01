@@ -79,7 +79,7 @@ class BenchmarkTest(unittest.TestCase):
     # and is invariant between backsymbol=True and backsymbol=False.
     tm_str = "1RB1LB_1LA1RZ"  # 2x2-6-4: halts at step 6 with score 4, span 4
     for backsymbol in (False, True):
-      cfg = BenchConfig(name="test", prover_level=ProverLevel.NONE, backsymbol=backsymbol, only_record_configs=False)
+      cfg = BenchConfig(name="test", prover_level=ProverLevel.NONE, backsymbol=backsymbol)
       opts = cfg.to_options()
       tm = IO.parse_tm(tm_str)
       if backsymbol:
@@ -536,28 +536,41 @@ class BenchmarkTest(unittest.TestCase):
     self.assertEqual(fp_cand["more_failed"], ["Regressed-TM"])
 
   def test_parse_simulator_flags_and_bench_config_from_flags(self):
-    # Enable experimental flags and disable default-on flags
-    cfg = BenchConfig.from_flags(["--exp-zero-exponents-start", "--no-const-blocks", "--no-backsymbol", "-l", "2"])
+    # Enable experimental/deprecated flags and disable default-on flags via -F
+    cfg = BenchConfig.from_flags(["-F", "zero-exponents-start,no-const-blocks", "--no-backsymbol", "-l", "2"])
     self.assertEqual(cfg.prover_level, ProverLevel.EXP)
-    self.assertTrue(cfg.exp_zero_exponents_start)
-    self.assertFalse(cfg.exp_const_blocks)
+    self.assertTrue(cfg.feature("zero_exponents_start"))
+    self.assertFalse(cfg.feature("const_blocks"))
     self.assertFalse(cfg.backsymbol)
-    self.assertEqual(cfg.flag_args, ("--exp-zero-exponents-start", "--no-const-blocks", "--no-backsymbol", "-l", "2"))
+    self.assertEqual(cfg.flag_args, ("-F", "zero-exponents-start,no-const-blocks", "--no-backsymbol", "-l", "2"))
 
     opts = cfg.to_options()
     self.assertEqual(opts.prover_level, ProverLevel.EXP)
-    self.assertTrue(opts.exp_zero_exponents_start)
-    self.assertFalse(opts.exp_const_blocks)
+    self.assertTrue(opts.zero_exponents_start)
+    self.assertFalse(opts.const_blocks)
     self.assertFalse(opts.backsymbol)
     self.assertFalse(opts.compute_steps)
 
-    # Round-trip through to_dict / from_dict preserves flag_args
+    # Round-trip through to_dict / from_dict preserves flag_args and features
     rt = BenchConfig.from_dict(cfg.to_dict())
     self.assertEqual(rt, cfg)
 
-    # Leading "--" is stripped cleanly
+    # Backward compatibility: legacy top-level keys in older result dicts
+    legacy_dict = {
+      "name": "legacy",
+      "prover_level": int(ProverLevel.ITERATED),
+      "exp_const_blocks": False,
+      "exp_mod_iterated": True,
+      "use_big_interval": False,
+    }
+    legacy_cfg = BenchConfig.from_dict(legacy_dict)
+    self.assertFalse(legacy_cfg.feature("const_blocks"))
+    self.assertTrue(legacy_cfg.feature("mod_iterated"))
+    self.assertFalse(legacy_cfg.feature("big_interval"))
+
+    # Leading "--" is stripped cleanly; deprecated flags still work
     cfg2 = BenchConfig.from_flags(["--", "--only-record-configs"])
-    self.assertTrue(cfg2.only_record_configs)
+    self.assertTrue(cfg2.feature("only_record_configs"))
     self.assertEqual(cfg2.name, "--only-record-configs")
 
     # Unknown flags raise ValueError

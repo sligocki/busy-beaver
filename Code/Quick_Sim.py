@@ -42,7 +42,7 @@ def run(machine, block_size, back, options):
 
   if options.manual:
     return  # Lets us run the machine manually. Must be run as python -i Quick_Sim.py
-  use_big_interval = getattr(options, "use_big_interval", True)
+  use_big_interval = getattr(options, "big_interval", True)
   sim.use_big_interval = False
   try:
     if options.quiet or options.verbose:  # Note verbose prints inside sim.step()
@@ -80,7 +80,7 @@ def run(machine, block_size, back, options):
       print("State: ", sim.op_details[0][1])
       print("Symbol:", sim.op_details[0][0])
     print()
-    use_big_interval = getattr(options, "use_big_interval", True)
+    use_big_interval = getattr(options, "big_interval", True)
     if sim.compute_steps:
       print(
         "Steps:   ",

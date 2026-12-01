@@ -144,13 +144,6 @@ def add_option_group(parser, default_prover_level: ProverLevel = DEFAULT_PROVER_
     help="[Deprecated: use --prover-level=2] Allow meta/recursive rules.",
   )
   group.add_option(
-    "--no-limited-rules",
-    dest="limited_rules",
-    action="store_false",
-    default=True,
-    help="Force all rules to be full-tape rules.",
-  )
-  group.add_option(
     "--exp-linear-rules",
     action="callback",
     callback=_deprecated_prover_flag_callback,
@@ -163,54 +156,6 @@ def add_option_group(parser, default_prover_level: ProverLevel = DEFAULT_PROVER_
     callback=_deprecated_prover_flag_callback,
     callback_args=(ProverLevel.ITERATED,),
     help="[Deprecated: use --prover-level=3] Allow using Iterated_Rules in Meta Rules.",
-  )
-  group.add_option(
-    "--no-const-blocks",
-    dest="exp_const_blocks",
-    action="store_false",
-    default=True,
-    help="Disable specializing depleted variable blocks to fixed constants during proofs.",
-  )
-  group.add_option(
-    "--only-record-configs",
-    action="store_true",
-    default=False,
-    help="Only save past configs to prover memory on record-breaking tape expansion steps [Experimental]",
-  )
-  group.add_option(
-    "--exp-zero-exponents",
-    "--exp-zero-exponents-start",
-    dest="exp_zero_exponents_start",
-    action="store_true",
-    default=False,
-    help="Allow rules to start with 0-repetition blocks when safe [Experimental]",
-  )
-  group.add_option(
-    "--no-zero-exponents-end",
-    dest="exp_zero_exponents_end",
-    action="store_false",
-    default=True,
-    help="Disable allowing rules to end with (or reach) 0-repetition blocks.",
-  )
-  group.add_option(
-    "--exp-mod-iterated",
-    action="store_true",
-    default=False,
-    help="Allow modular arithmetic on Iterated_Expression [Experimental]",
-  )
-  group.add_option(
-    "--no-expint-add",
-    dest="expint_add",
-    action="store_false",
-    default=True,
-    help="Disable adding or subtracting two ExpInts [Experimental]",
-  )
-  group.add_option(
-    "--no-expint-mul",
-    dest="expint_mul",
-    action="store_false",
-    default=True,
-    help="Disable multiplying two ExpInts [Experimental]",
   )
   group.add_option(
     "--debug-reprove",
@@ -918,12 +863,10 @@ class Proof_System:
     # If self.frozen == True, no new rules will be proven.
     self.frozen = False
     self.prover_level = ProverLevel(options.prover_level)
-    self.exp_zero_exponents_start = getattr(options, "exp_zero_exponents_start", False) or getattr(
-      options, "exp_zero_exponents", False
-    )
-    self.exp_zero_exponents_end = getattr(options, "exp_zero_exponents_end", True)
-    self.exp_mod_iterated = getattr(options, "exp_mod_iterated", False)
-    Iterated_Expression.ALLOW_MOD_ITERATED = bool(self.exp_mod_iterated)
+    self.zero_exponents_start = getattr(options, "zero_exponents_start", False)
+    self.zero_exponents_end = getattr(options, "zero_exponents_end", True)
+    self.mod_iterated = getattr(options, "mod_iterated", False)
+    Iterated_Expression.ALLOW_MOD_ITERATED = bool(self.mod_iterated)
     self.expint_add = getattr(options, "expint_add", True)
     self.expint_mul = getattr(options, "expint_mul", True)
     Exp_Int.ALLOW_ADD = bool(self.expint_add)
@@ -1351,7 +1294,7 @@ class Proof_System:
         # With --exp-const-blocks (enabled by default), try forcing n = 0 by pinning the block
         # as constant from the start and reproving so any resulting block merges happen in sync.
         block_vars = variables(block.num)
-        if getattr(self.options, "exp_const_blocks", True) and len(block_vars) == 1:
+        if getattr(self.options, "const_blocks", True) and len(block_vars) == 1:
           x = next(iter(block_vars))
           if x not in capped_vars and _subst_var_zero(block.num, {x: ConstantToExpression(0)}) == 0:
             if self.verbose:
@@ -1399,9 +1342,7 @@ class Proof_System:
         for v, (req_cur_min, is_lim, req_min) in gen_sim.prover.last_rule_var_info.items():
           if v in min_val:
             if (
-              not is_lim
-              and req_min > 0
-              and (req_cur_min if self.exp_zero_exponents_end else req_cur_min - 1) < min_val[v]
+              not is_lim and req_min > 0 and (req_cur_min if self.zero_exponents_end else req_cur_min - 1) < min_val[v]
             ):
               can_start_at_zero[v] = False
             if req_cur_min < min_val[v]:
@@ -1410,7 +1351,7 @@ class Proof_System:
       if gen_sim.num_macro_moves > prev_num_macro_moves:
         for v in prev_top_vars:
           can_start_at_zero[v] = False
-        if self.exp_zero_exponents_end and prev_top_var in min_val and prev_top_sub_min is not None:
+        if self.zero_exponents_end and prev_top_var in min_val and prev_top_sub_min is not None:
           min_val[prev_top_var] = min(min_val[prev_top_var], prev_top_sub_min)
       elif gen_sim.num_chain_moves > prev_num_chain_moves and prev_top_var in can_start_at_zero:
         if prev_top_min is not None and prev_top_min < min_val[prev_top_var]:
@@ -1439,7 +1380,7 @@ class Proof_System:
     # Make sure finishing tape has the same stripped config as original.
     gen_stripped_config = strip_config(gen_sim.state, gen_sim.tape.dir, gen_sim.tape.tape)
     if gen_stripped_config != stripped_config:
-      if getattr(self.options, "exp_const_blocks", True):
+      if getattr(self.options, "const_blocks", True):
         new_const_blocks = set(const_blocks)
         for dir in range(2):
           for block in gen_sim.tape.tape[dir]:
@@ -1554,16 +1495,16 @@ class Proof_System:
         if isinstance(init_block.num, Algebraic_Expression):
           x = init_block.num.variable_restricted()
           if isinstance(min_val[x], float) and math.isinf(min_val[x]):
-            if getattr(self.options, "exp_const_blocks", True) and x in init_var_pos:
+            if getattr(self.options, "const_blocks", True) and x in init_var_pos:
               new_const_blocks.add(init_var_pos[x])
               continue
             self.last_prove_fail_reason = "Unbounded negative min_val"
             return None
           var_list.append(x)
           if min_val[x] < init_block.num.const:
-            allow_zero = self.exp_zero_exponents_end
+            allow_zero = self.zero_exponents_end
           else:
-            allow_zero = self.exp_zero_exponents_start and can_start_at_zero.get(x, False)
+            allow_zero = self.zero_exponents_start and can_start_at_zero.get(x, False)
           req_min = init_block.num.const - min_val[x] + (0 if allow_zero else 1)
           if req_min > init_block.num.const and x in init_var_pos:
             new_const_blocks.add(init_var_pos[x])
@@ -1575,7 +1516,7 @@ class Proof_System:
           var_list.append(None)
           min_list.append(init_block.num)
 
-      if getattr(self.options, "exp_const_blocks", True) and new_const_blocks != const_blocks:
+      if getattr(self.options, "const_blocks", True) and new_const_blocks != const_blocks:
         if self.verbose:
           self.print_this(f"[PROVER] Reproving with constant blocks {sorted(new_const_blocks)} (min_val reached 0)")
         return self._prove_rule(stripped_config, full_config, delta_loop, const_blocks=new_const_blocks)
@@ -1651,15 +1592,15 @@ class Proof_System:
           if isinstance(init_block.num, Algebraic_Expression):
             x = init_block.num.variable_restricted()
             if isinstance(min_val[x], float) and math.isinf(min_val[x]):
-              if getattr(self.options, "exp_const_blocks", True) and x in init_var_pos:
+              if getattr(self.options, "const_blocks", True) and x in init_var_pos:
                 new_const_blocks.add(init_var_pos[x])
                 continue
               self.last_prove_fail_reason = "Unbounded negative min_val"
               return None
             if min_val[x] < init_block.num.const:
-              allow_zero = self.exp_zero_exponents_end
+              allow_zero = self.zero_exponents_end
             else:
-              allow_zero = self.exp_zero_exponents_start and can_start_at_zero.get(x, False)
+              allow_zero = self.zero_exponents_start and can_start_at_zero.get(x, False)
             offset = 0 if allow_zero else 1
             if min_val[x] - offset < 0 and x in init_var_pos:
               new_const_blocks.add(init_var_pos[x])
@@ -1668,7 +1609,7 @@ class Proof_System:
             replaces[x] = new_value
           else:
             assert is_const(init_block.num), init_block
-      if getattr(self.options, "exp_const_blocks", True) and new_const_blocks != const_blocks:
+      if getattr(self.options, "const_blocks", True) and new_const_blocks != const_blocks:
         if self.verbose:
           self.print_this(f"[PROVER] Reproving with constant blocks {sorted(new_const_blocks)} (min_val reached 0)")
         return self._prove_rule(stripped_config, full_config, delta_loop, const_blocks=new_const_blocks)
@@ -2053,7 +1994,7 @@ class Proof_System:
               # (ae.min_val(output) - diff - req_min).
               self.last_rule_var_info[in_var] = (
                 _ae_min_for_var(
-                  return_block.num, in_var, delta=-req_min + (0 if (is_lim or self.exp_zero_exponents_end) else 1)
+                  return_block.num, in_var, delta=-req_min + (0 if (is_lim or self.zero_exponents_end) else 1)
                 ),
                 is_lim,
                 req_min,
@@ -2168,9 +2109,7 @@ class Proof_System:
           is_lim = i == limit_index
           # WARNING: See apply_diff_rule — assumes no non-limiting decreasing AE blocks.
           self.last_rule_var_info[in_var] = (
-            _ae_min_for_var(
-              new_block.num, in_var, delta=-req_min + (0 if (is_lim or self.exp_zero_exponents_end) else 1)
-            ),
+            _ae_min_for_var(new_block.num, in_var, delta=-req_min + (0 if (is_lim or self.zero_exponents_end) else 1)),
             is_lim,
             req_min,
           )

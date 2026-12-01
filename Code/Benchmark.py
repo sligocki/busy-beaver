@@ -35,6 +35,7 @@ from typing import Any
 
 from Big_Interval import BigInterval, Knuth10
 import Exp_Int
+import Features
 import IO
 import io_pb2
 from Macro import Proof_System, Simulator, Turing_Machine
@@ -106,17 +107,8 @@ class BenchConfig:
   name: str
   prover_level: ProverLevel = ProverLevel.ITERATED
   backsymbol: bool = True
-  limited_rules: bool = True
-  exp_const_blocks: bool = True
-  only_record_configs: bool = False
-  exp_zero_exponents: bool = False
-  exp_zero_exponents_start: bool = False
-  exp_zero_exponents_end: bool = True
-  exp_mod_iterated: bool = False
-  expint_add: bool = True
-  expint_mul: bool = True
+  features: dict[str, bool] = dataclasses.field(default_factory=Features.default_feature_values)
   debug_reprove: bool = False
-  use_big_interval: bool = True
   compute_steps: bool = False
   flag_args: tuple[str, ...] = ()
 
@@ -124,6 +116,11 @@ class BenchConfig:
     assert ProverLevel.NONE <= self.prover_level <= Proof_System.MAX_PROVER_LEVEL, (
       f"Invalid prover_level: {self.prover_level}"
     )
+
+  def feature(self, name: str) -> bool:
+    """Return the effective boolean setting for a registered feature flag."""
+    spec = Features.FEATURES_BY_NAME[name]
+    return bool(self.features.get(name, spec.default))
 
   @property
   def prover(self) -> bool:
@@ -157,21 +154,13 @@ class BenchConfig:
       cleaned = cleaned[1:]
     opts = parse_simulator_flags(cleaned, default_prover_level=ProverLevel.ITERATED)
     cfg_name = name or (" ".join(cleaned) if cleaned else "default")
+    features = {spec.name: bool(getattr(opts, spec.name, spec.default)) for spec in Features.FEATURES}
     return cls(
       name=cfg_name,
       prover_level=ProverLevel(opts.prover_level),
       backsymbol=bool(opts.backsymbol),
-      limited_rules=bool(opts.limited_rules),
-      exp_const_blocks=bool(opts.exp_const_blocks),
-      only_record_configs=bool(opts.only_record_configs),
-      exp_zero_exponents=bool(getattr(opts, "exp_zero_exponents", False)),
-      exp_zero_exponents_start=bool(opts.exp_zero_exponents_start),
-      exp_zero_exponents_end=bool(opts.exp_zero_exponents_end),
-      exp_mod_iterated=bool(opts.exp_mod_iterated),
-      expint_add=bool(opts.expint_add),
-      expint_mul=bool(opts.expint_mul),
+      features=features,
       debug_reprove=bool(opts.debug_reprove),
-      use_big_interval=bool(opts.use_big_interval),
       compute_steps=False,
       flag_args=tuple(cleaned),
     )
@@ -183,17 +172,10 @@ class BenchConfig:
       options = Simulator.create_default_options()
     options.backsymbol = self.backsymbol
     options.prover_level = self.prover_level
-    options.limited_rules = self.limited_rules if self.prover else False
-    options.exp_const_blocks = self.exp_const_blocks if self.prover else False
-    options.only_record_configs = self.only_record_configs if self.prover else False
-    options.exp_zero_exponents = self.exp_zero_exponents if self.prover else False
-    options.exp_zero_exponents_start = self.exp_zero_exponents_start if self.prover else False
-    options.exp_zero_exponents_end = self.exp_zero_exponents_end if self.prover else False
-    options.exp_mod_iterated = self.exp_mod_iterated if self.prover else False
-    options.expint_add = self.expint_add
-    options.expint_mul = self.expint_mul
+    for spec in Features.FEATURES:
+      val = self.feature(spec.name)
+      setattr(options, spec.name, val if (not spec.requires_prover or self.prover) else False)
     options.debug_reprove = self.debug_reprove if self.prover else False
-    options.use_big_interval = self.use_big_interval
     options.compute_steps = self.compute_steps and not self.exp_linear_rules
     options.verbose_simulator = False
     options.verbose_prover = False
@@ -203,6 +185,7 @@ class BenchConfig:
 
   def to_dict(self) -> dict[str, Any]:
     d = dataclasses.asdict(self)
+    d["features"] = dict(self.features)
     d["flag_args"] = list(self.flag_args)
     return d
 
@@ -214,6 +197,20 @@ class BenchConfig:
       filtered["flag_args"] = tuple(filtered["flag_args"])
     if "prover_level" in filtered:
       filtered["prover_level"] = ProverLevel(filtered["prover_level"])
+    # Load features from 'features' dict, falling back to legacy top-level keys in older result files.
+    features = Features.default_feature_values()
+    raw_features = d.get("features")
+    if isinstance(raw_features, dict):
+      for spec in Features.FEATURES:
+        if spec.name in raw_features:
+          features[spec.name] = bool(raw_features[spec.name])
+    else:
+      for spec in Features.FEATURES:
+        if spec.name in d:
+          features[spec.name] = bool(d[spec.name])
+        elif spec.legacy_attr and spec.legacy_attr in d:
+          features[spec.name] = bool(d[spec.legacy_attr])
+    filtered["features"] = features
     return cls(**filtered)
 
 
@@ -222,10 +219,7 @@ CONFIG_PRESETS: dict[str, BenchConfig] = {
     name="all_off",
     prover_level=ProverLevel.NONE,
     backsymbol=False,
-    limited_rules=False,
-    exp_const_blocks=False,
-    exp_zero_exponents_end=False,
-    use_big_interval=False,
+    features=Features.all_off_feature_values(),
   ),
   "default": BenchConfig(
     name="default",
@@ -233,9 +227,7 @@ CONFIG_PRESETS: dict[str, BenchConfig] = {
   "all_on": BenchConfig(
     name="all_on",
     prover_level=ProverLevel.ITERATED,
-    only_record_configs=True,
-    exp_zero_exponents_start=True,
-    exp_mod_iterated=True,
+    features=Features.all_on_feature_values(),
   ),
   # Cumulative Prover Hierarchy Ladder
   "prover_0_none": BenchConfig(
@@ -485,7 +477,7 @@ def run_single_tm(
     reason = "HALT" if sim.op_state == Turing_Machine.HALT else "UNDEFINED"
     try:
       nonzeros = sim.get_nonzeros()
-      score_encoded = encode_knuth10_interval(nonzeros, use_big_interval=config.use_big_interval)
+      score_encoded = encode_knuth10_interval(nonzeros, use_big_interval=config.feature("big_interval"))
     except Exp_Int.ExpIntGaveUp as e:
       status = "unknown"
       reason = f"over_expression_too_complex:{e}"
@@ -520,7 +512,7 @@ def run_single_tm(
     reason = str(sim.op_state)
 
   try:
-    max_span_encoded = encode_knuth10_interval(sim.get_max_span(), use_big_interval=config.use_big_interval)
+    max_span_encoded = encode_knuth10_interval(sim.get_max_span(), use_big_interval=config.feature("big_interval"))
   except Exception:
     max_span_encoded = {"exact": None, "bi": None, "str": "error"}
 
@@ -828,17 +820,33 @@ def run_one(entry):
   options.backsymbol = bool(config.get("backsymbol", True))
   options.prover_level = prover_level
   use_prover = prover_level >= Proof_System.ProverLevel.BASE
-  options.limited_rules = bool(config.get("limited_rules", True)) if use_prover else False
-  options.exp_const_blocks = bool(config.get("exp_const_blocks", True)) if use_prover else False
-  options.only_record_configs = bool(config.get("only_record_configs", False)) if use_prover else False
-  options.exp_zero_exponents = bool(config.get("exp_zero_exponents", False)) if use_prover else False
-  options.exp_zero_exponents_start = bool(config.get("exp_zero_exponents_start", False)) if use_prover else False
-  options.exp_zero_exponents_end = bool(config.get("exp_zero_exponents_end", True)) if use_prover else False
-  options.exp_mod_iterated = bool(config.get("exp_mod_iterated", False)) if use_prover else False
-  options.expint_add = bool(config.get("expint_add", True))
-  options.expint_mul = bool(config.get("expint_mul", True))
+  raw_features = config.get("features") or {}
+  try:
+    import Features as _Features
+    for _spec in _Features.FEATURES:
+      _val = bool(raw_features.get(_spec.name, _spec.default))
+      _eff = _val if (not _spec.requires_prover or use_prover) else False
+      setattr(options, _spec.name, _eff)
+      if _spec.legacy_attr:
+        setattr(options, _spec.legacy_attr, _eff)
+  except ImportError:
+    _legacy_map = {
+      "limited_rules": ("limited_rules", True, True),
+      "const_blocks": ("exp_const_blocks", True, True),
+      "only_record_configs": ("only_record_configs", False, True),
+      "zero_exponents_start": ("exp_zero_exponents_start", False, True),
+      "zero_exponents_end": ("exp_zero_exponents_end", True, True),
+      "mod_iterated": ("exp_mod_iterated", False, True),
+      "expint_add": ("expint_add", True, False),
+      "expint_mul": ("expint_mul", True, False),
+      "big_interval": ("use_big_interval", True, False),
+    }
+    for _name, (_legacy_attr, _default, _req_prover) in _legacy_map.items():
+      _val = bool(raw_features.get(_name, config.get(_legacy_attr, _default)))
+      _eff = _val if (not _req_prover or use_prover) else False
+      setattr(options, _name, _eff)
+      setattr(options, _legacy_attr, _eff)
   options.debug_reprove = bool(config.get("debug_reprove", False)) if use_prover else False
-  options.use_big_interval = bool(config.get("use_big_interval", True))
   options.compute_steps = False
   options.verbose_simulator = False
   options.verbose_prover = False
@@ -944,7 +952,9 @@ def run_one(entry):
     status = "halt"
     reason = "HALT" if sim.op_state == Turing_Machine.HALT else "UNDEFINED"
     try:
-      score_encoded = encode_val(sim.get_nonzeros(), options.use_big_interval)
+      score_encoded = encode_val(
+        sim.get_nonzeros(), bool(getattr(options, "big_interval", getattr(options, "use_big_interval", True)))
+      )
     except Exception:
       status = "unknown"
       reason = "threw_exception"
@@ -965,7 +975,9 @@ def run_one(entry):
     reason = "over_loops"
 
   final_span_val = sim.get_max_span() if has_native_max_span else tracked_max_span
-  max_span_encoded = encode_val(final_span_val, options.use_big_interval)
+  max_span_encoded = encode_val(
+    final_span_val, bool(getattr(options, "big_interval", getattr(options, "use_big_interval", True)))
+  )
   eval_time_us = int((time.perf_counter() - eval_start) * 1e6)
 
   rules_by_level = {}
@@ -2012,7 +2024,7 @@ def main(argv: list[str] | None = None) -> int:
   # Subcommand: feature (default vs default + simulator feature flags)
   p_feat = subparsers.add_parser(
     "feature",
-    help="Compare default vs enabling/toggling simulator feature flags (e.g. feature --exp-zero-exponents-start)",
+    help="Compare default vs enabling/toggling simulator feature flags (e.g. feature -F mod-iterated)",
   )
   _add_common_run_args(p_feat, default_jobs)
   p_feat.add_argument("--markdown", type=Path, help="Optional path to save full Markdown report")
@@ -2072,7 +2084,7 @@ def main(argv: list[str] | None = None) -> int:
     if sim_flags and sim_flags[0] == "--":
       sim_flags = sim_flags[1:]
     if not sim_flags:
-      parser.error("feature requires at least one simulator flag (e.g. --exp-zero-exponents-start)")
+      parser.error("feature requires at least one simulator flag (e.g. -F mod-iterated)")
     cand_cfg = BenchConfig.from_flags(sim_flags)
     base_cfg = CONFIG_PRESETS["default"]
     dataset_arg = "full" if args.full else args.dataset

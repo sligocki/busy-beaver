@@ -14,6 +14,7 @@ import io_pb2
 from Algebraic_Expression import Algebraic_Expression
 import Exp_Int
 from Exp_Int import ExpIntGaveUp
+import Features
 import Iterated_Expression
 from Iterated_Expression import IteratedExprGaveUp
 from NatExpr import approx_and_full_str, approx_str, big_interval_str
@@ -46,15 +47,10 @@ def add_option_group(parser: OptionParser, default_prover_level=None):
     action="store_true",
     help="Print full rep counts on tape even for very large reps.",
   )
-  group.add_option(
-    "--no-big-interval",
-    dest="use_big_interval",
-    action="store_false",
-    default=True,
-    help="Don't use BigInterval for printing approximate values (uses approx_str instead).",
-  )
 
   parser.add_option_group(group)
+
+  Features.add_option_group(parser)
 
 
 def create_default_options() -> OptionParser:
@@ -85,11 +81,11 @@ class Simulator:
     # True for normal Simulators. False for those run inside of a Proof_System.
     self.is_base_simulator = is_base_simulator
     if is_base_simulator:
-      Iterated_Expression.ALLOW_MOD_ITERATED = bool(getattr(options, "exp_mod_iterated", False))
+      Iterated_Expression.ALLOW_MOD_ITERATED = bool(getattr(options, "mod_iterated", False))
       Exp_Int.ALLOW_ADD = bool(getattr(options, "expint_add", True))
       Exp_Int.ALLOW_MUL = bool(getattr(options, "expint_mul", True))
     self.compute_steps = options.compute_steps
-    self.use_big_interval = getattr(options, "use_big_interval", True)
+    self.use_big_interval = getattr(options, "big_interval", True)
 
     self.state = machine.init_state
     self.dir = machine.init_dir

@@ -441,7 +441,7 @@ class TestBigInterval(unittest.TestCase):
     opts = Simulator.create_default_options()
     opts.prover_level = Proof_System.ProverLevel.ITERATED
     opts.limited_rules = True
-    opts.exp_zero_exponents_end = True
+    opts.zero_exponents_end = True
     opts.compute_steps = False
     sim = Simulator.Simulator(m, opts)
     while sim.total_loops < 30_000 and sim.op_state == Turing_Machine.RUNNING:

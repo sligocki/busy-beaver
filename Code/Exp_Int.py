@@ -23,7 +23,7 @@ MAX_DEPTH = 500
 # Maximum (recursive) number of ExpTerms in a single ExpInt
 MAX_TERMS = 1_000_000
 # Experimental gates for adding/subtracting or multiplying two ExpInts
-# (controlled by --no-expint-add and --no-expint-mul).
+# (controlled by -F expint-add / -F no-expint-add and -F expint-mul / -F no-expint-mul).
 ALLOW_ADD = True
 ALLOW_MUL = True
 
@@ -957,7 +957,7 @@ class ExpInt(NatExpr):
       if self_int is not None:
         return other + self_int
       if not ALLOW_ADD:
-        raise ExpIntGaveUp("ExpInt add is disabled (remove --no-expint-add to enable)")
+        raise ExpIntGaveUp("ExpInt add is disabled (use -F expint-add to enable)")
       new_denom = lcm(self.denom, other.denom)
       ns = new_denom // self.denom
       no = new_denom // other.denom
@@ -997,7 +997,7 @@ class ExpInt(NatExpr):
       if self_int is not None:
         return other * self_int
       if not ALLOW_MUL:
-        raise ExpIntGaveUp("ExpInt mul is disabled (remove --no-expint-mul to enable)")
+        raise ExpIntGaveUp("ExpInt mul is disabled (use -F expint-mul to enable)")
       if self.base is not None and self.base == other.base:
         new_terms = []
         for term_s in self.terms:
