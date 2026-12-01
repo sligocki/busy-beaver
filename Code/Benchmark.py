@@ -67,6 +67,8 @@ class BenchConfig:
   exp_const_blocks: bool = True
   only_record_configs: bool = False
   exp_zero_exponents: bool = False
+  exp_zero_exponents_start: bool = False
+  exp_zero_exponents_end: bool = False
   exp_mod_iterated: bool = False
   expint_add: bool = True
   expint_mul: bool = True
@@ -103,6 +105,8 @@ class BenchConfig:
     options.exp_const_blocks = self.exp_const_blocks if self.prover else False
     options.only_record_configs = self.only_record_configs if self.prover else False
     options.exp_zero_exponents = self.exp_zero_exponents if self.prover else False
+    options.exp_zero_exponents_start = self.exp_zero_exponents_start if self.prover else False
+    options.exp_zero_exponents_end = self.exp_zero_exponents_end if self.prover else False
     options.exp_mod_iterated = self.exp_mod_iterated if self.prover else False
     options.expint_add = self.expint_add
     options.expint_mul = self.expint_mul
@@ -180,6 +184,14 @@ CONFIG_PRESETS: dict[str, BenchConfig] = {
   "plus_zero_exponents": BenchConfig(
     name="plus_zero_exponents",
     exp_zero_exponents=True,
+  ),
+  "plus_zero_exponents_start": BenchConfig(
+    name="plus_zero_exponents_start",
+    exp_zero_exponents_start=True,
+  ),
+  "plus_zero_exponents_end": BenchConfig(
+    name="plus_zero_exponents_end",
+    exp_zero_exponents_end=True,
   ),
   "no_expint_add": BenchConfig(
     name="no_expint_add",
@@ -824,6 +836,8 @@ def run_one(entry):
   options.exp_const_blocks = bool(config.get("exp_const_blocks", True)) if use_prover else False
   options.only_record_configs = bool(config.get("only_record_configs", False)) if use_prover else False
   options.exp_zero_exponents = bool(config.get("exp_zero_exponents", False)) if use_prover else False
+  options.exp_zero_exponents_start = bool(config.get("exp_zero_exponents_start", False)) if use_prover else False
+  options.exp_zero_exponents_end = bool(config.get("exp_zero_exponents_end", False)) if use_prover else False
   options.exp_mod_iterated = bool(config.get("exp_mod_iterated", False)) if use_prover else False
   options.expint_add = bool(config.get("expint_add", True))
   options.expint_mul = bool(config.get("expint_mul", True))

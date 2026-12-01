@@ -1492,6 +1492,56 @@ class ProofSystemTest(unittest.TestCase):
     self.assertEqual(rule2.num_loops, 18)
     self.assertEqual(rule2.min_list, [InfNat(), 1, 3, 0])
 
+  def test_exp_zero_exponents_start_and_end_split(self):
+    import Green
+
+    def run_green20(start=False, end=False, both=False):
+      tm = Green.green_machine(20)
+      tm = Turing_Machine.Block_Macro_Machine(tm, 1)
+      tm = Turing_Machine.Backsymbol_Macro_Machine(tm)
+      opts = Simulator.create_default_options()
+      opts.prover_level = Proof_System.ProverLevel.ITERATED
+      opts.limited_rules = True
+      opts.exp_const_blocks = True
+      opts.only_record_configs = True
+      opts.exp_zero_exponents = both
+      opts.exp_zero_exponents_start = start
+      opts.exp_zero_exponents_end = end
+      opts.debug_reprove = True
+      opts.compute_steps = False
+      sim = Simulator.Simulator(tm, opts)
+      while sim.op_state == Turing_Machine.RUNNING and sim.total_loops < 200:
+        sim.step()
+      return sim
+
+    # Neither: Rule 0 has min 1 on growing block and min 2 on decreasing block (never 0).
+    sim_none = run_green20()
+    r0_none = sim_none.prover.rules[0]
+    self.assertEqual(r0_none.initial_tape.tape[1][-1].num.const, 1)
+    self.assertEqual(r0_none.initial_tape.tape[1][-3].num.const, 2)
+    for r in sim_none.prover.rules.values():
+      self.assertEqual(Proof_System._rule_zero_min_slots(r), ())
+
+    # Start-only: Rule 0 starts at 0 on growing block, but decreasing block still stays >= 1 (min 2).
+    sim_start = run_green20(start=True)
+    r0_start = sim_start.prover.rules[0]
+    self.assertEqual(r0_start.initial_tape.tape[1][-1].num.const, 0)
+    self.assertEqual(r0_start.initial_tape.tape[1][-3].num.const, 2)
+
+    # End-only: Rule 0 depletes decreasing block to 0 (min 1), but no rule has a 0-min starting slot.
+    sim_end = run_green20(end=True)
+    r0_end = sim_end.prover.rules[0]
+    self.assertEqual(r0_end.initial_tape.tape[1][-1].num.const, 1)
+    self.assertEqual(r0_end.initial_tape.tape[1][-3].num.const, 1)
+    for r in sim_end.prover.rules.values():
+      self.assertEqual(Proof_System._rule_zero_min_slots(r), ())
+
+    # Both (via --exp-zero-exponents): matches start=True, end=True.
+    sim_both = run_green20(both=True)
+    r0_both = sim_both.prover.rules[0]
+    self.assertEqual(r0_both.initial_tape.tape[1][-1].num.const, 0)
+    self.assertEqual(r0_both.initial_tape.tape[1][-3].num.const, 1)
+
   def test_not_implemented_error_in_apply_and_prove_rule(self):
     tm = IO.parse_tm("1RB1RC_1LC0RA_1RA1RD_---0RE_1RF1RE_1LG0LB_0LB0LF")
     self.options.prover_level = Proof_System.ProverLevel.ITERATED
@@ -1959,6 +2009,23 @@ class TestProverLevelOptions(unittest.TestCase):
       with self.subTest(args=args):
         with self.assertRaises(SystemExit):
           self._parse(args)
+
+  def test_exp_zero_exponents_cli_options(self):
+    tm = IO.parse_tm("1RB---_---0LA")
+    cases = [
+      ([], False, False),
+      (["--exp-zero-exponents"], True, True),
+      (["--exp-zero-exponents-start"], True, False),
+      (["--exp-zero-exponents-end"], False, True),
+      (["--exp-zero-exponents-start", "--exp-zero-exponents-end"], True, True),
+    ]
+    for args, exp_start, exp_end in cases:
+      with self.subTest(args=args):
+        opts, err = self._parse(args)
+        self.assertEqual(err, "")
+        prover = Proof_System.Proof_System(tm, opts, "")
+        self.assertEqual(prover.exp_zero_exponents_start, exp_start)
+        self.assertEqual(prover.exp_zero_exponents_end, exp_end)
 
 
 if __name__ == "__main__":

@@ -181,7 +181,20 @@ def add_option_group(parser, default_prover_level: ProverLevel = DEFAULT_PROVER_
     "--exp-zero-exponents",
     action="store_true",
     default=False,
-    help="Allow rules to start or end with 0-repetition blocks when safe [Experimental]",
+    help="Allow rules to start or end with 0-repetition blocks when safe (enables both "
+    "--exp-zero-exponents-start and --exp-zero-exponents-end) [Experimental]",
+  )
+  group.add_option(
+    "--exp-zero-exponents-start",
+    action="store_true",
+    default=False,
+    help="Allow rules to start with 0-repetition blocks when safe [Experimental]",
+  )
+  group.add_option(
+    "--exp-zero-exponents-end",
+    action="store_true",
+    default=False,
+    help="Allow rules to end with (or reach) 0-repetition blocks when safe [Experimental]",
   )
   group.add_option(
     "--exp-mod-iterated",
@@ -909,7 +922,9 @@ class Proof_System:
     # If self.frozen == True, no new rules will be proven.
     self.frozen = False
     self.prover_level = ProverLevel(options.prover_level)
-    self.exp_zero_exponents = getattr(options, "exp_zero_exponents", False)
+    exp_zero_exponents = getattr(options, "exp_zero_exponents", False)
+    self.exp_zero_exponents_start = exp_zero_exponents or getattr(options, "exp_zero_exponents_start", False)
+    self.exp_zero_exponents_end = exp_zero_exponents or getattr(options, "exp_zero_exponents_end", False)
     self.exp_mod_iterated = getattr(options, "exp_mod_iterated", False)
     Iterated_Expression.ALLOW_MOD_ITERATED = bool(self.exp_mod_iterated)
     self.expint_add = getattr(options, "expint_add", True)
@@ -1290,10 +1305,12 @@ class Proof_System:
     saw_multi_vars = False
     gen_sim.tape = new_tape.copy()
     # Minimum value reached by Algebraic_Expression exponents containing each variable:
-    # - Without --exp-zero-exponents: min between full steps (kept >= 1 via offset=1).
-    # - With --exp-zero-exponents: sub-transition min (also decremented by 1 on macro
-    #   moves to reflect popping before pushing), allowing exponents to reach >= 0
-    #   unless the block never drops below its initial value and !can_start_at_zero.
+    # - Without --exp-zero-exponents-end: min between full steps (kept >= 1 via offset=1
+    #   when min_val < initial).
+    # - With --exp-zero-exponents-end: sub-transition min (also decremented by 1 on macro
+    #   moves to reflect popping before pushing), allowing decremented exponents to reach 0.
+    # - With --exp-zero-exponents-start: allows starting at 0 (req_min == 0) when the block
+    #   never drops below its initial value and can_start_at_zero is True.
     min_val = {}
     can_start_at_zero = {}  # Whether variable is only ever consumed by chain moves.
     init_var_pos = {}
@@ -1392,7 +1409,7 @@ class Proof_System:
       if gen_sim.num_macro_moves > prev_num_macro_moves:
         for v in prev_top_vars:
           can_start_at_zero[v] = False
-        if self.exp_zero_exponents and prev_top_var in min_val and prev_top_sub_min is not None:
+        if self.exp_zero_exponents_end and prev_top_var in min_val and prev_top_sub_min is not None:
           min_val[prev_top_var] = min(min_val[prev_top_var], prev_top_sub_min)
       elif gen_sim.num_chain_moves > prev_num_chain_moves and prev_top_var in can_start_at_zero:
         if prev_top_min is not None and prev_top_min < min_val[prev_top_var]:
@@ -1542,9 +1559,10 @@ class Proof_System:
             self.last_prove_fail_reason = "Unbounded negative min_val"
             return None
           var_list.append(x)
-          allow_zero = self.exp_zero_exponents and (
-            min_val[x] < init_block.num.const or can_start_at_zero.get(x, False)
-          )
+          if min_val[x] < init_block.num.const:
+            allow_zero = self.exp_zero_exponents_end
+          else:
+            allow_zero = self.exp_zero_exponents_start and can_start_at_zero.get(x, False)
           req_min = init_block.num.const - min_val[x] + (0 if allow_zero else 1)
           if req_min > init_block.num.const and x in init_var_pos:
             new_const_blocks.add(init_var_pos[x])
@@ -1637,9 +1655,10 @@ class Proof_System:
                 continue
               self.last_prove_fail_reason = "Unbounded negative min_val"
               return None
-            allow_zero = self.exp_zero_exponents and (
-              min_val[x] < init_block.num.const or can_start_at_zero.get(x, False)
-            )
+            if min_val[x] < init_block.num.const:
+              allow_zero = self.exp_zero_exponents_end
+            else:
+              allow_zero = self.exp_zero_exponents_start and can_start_at_zero.get(x, False)
             offset = 0 if allow_zero else 1
             if min_val[x] - offset < 0 and x in init_var_pos:
               new_const_blocks.add(init_var_pos[x])
