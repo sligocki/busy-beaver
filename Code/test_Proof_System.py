@@ -1542,6 +1542,71 @@ class ProofSystemTest(unittest.TestCase):
     self.assertEqual(r0_both.initial_tape.tape[1][-1].num.const, 0)
     self.assertEqual(r0_both.initial_tape.tape[1][-3].num.const, 1)
 
+  def test_last_rule_var_info_non_limiting_req_min_ge_2(self):
+    # Regression test: under exp_zero_exponents_end=True, a sub-rule with a non-limiting
+    # block requiring req_min >= 2 must record req_cur_min = K - req_min (not K - req_min + 1),
+    # so the outer rule's req_min_outer = C - min_val + 0 preserves req_min instead of req_min - 1.
+    tm = IO.parse_tm("1RB---_---0LA")
+    state_A = Turing_Machine.Simple_Machine_State(0)
+
+    def make_tape(left_ones, right_ones):
+      t = Tape.Chain_Tape()
+      t.init(0, Turing_Machine.RIGHT, self.options)
+      t.tape[0] = [Tape.Repeated_Symbol(0, InfNat()), Tape.Repeated_Symbol(1, left_ones)]
+      t.tape[1] = [Tape.Repeated_Symbol(0, InfNat()), Tape.Repeated_Symbol(1, right_ones)]
+      return t
+
+    a_expr = Algebraic_Expression.Expression_from_string("(a+2)")  # non-limiting, req_min = 2
+    b_expr = Algebraic_Expression.Expression_from_string("(b+1)")  # limiting, req_min = 1
+    diff_rule = Proof_System.Diff_Rule(
+      make_tape(a_expr, b_expr),
+      make_tape(1, -1),
+      state_A,
+      Algebraic_Expression.ConstantToExpression(1),
+      num_loops=1,
+      rule_num=0,
+      level=1,
+      states_last_seen={},
+    )
+    var_a = a_expr.variable_restricted()
+    var_b = b_expr.variable_restricted()
+    lin_res_tape = make_tape(
+      2 * Algebraic_Expression.VariableToExpression(var_a) + 1,
+      Algebraic_Expression.VariableToExpression(var_b) - 1,
+    )
+    lin_rule, err = Proof_System.Iterated_Rule.try_gen(
+      [None, var_a, None, var_b],
+      [InfNat(), 2, InfNat(), 1],
+      lin_res_tape,
+      None,
+      num_loops=1,
+      rule_num=1,
+      states_last_seen={},
+      level=2,
+      initial_state=state_A,
+    )
+    self.assertIsNone(err)
+
+    # Outer tape has x + 5 in the non-limiting slot (K = 5) and constant 3 in the limiting slot.
+    x_var = Algebraic_Expression.Variable()
+    x_expr = Algebraic_Expression.VariableToExpression(x_var) + 5
+
+    for end_flag, expected_req_cur_min in ((False, 4), (True, 3)):
+      with self.subTest(exp_zero_exponents_end=end_flag):
+        opts = Simulator.create_default_options()
+        opts.prover_level = Proof_System.ProverLevel.ITERATED
+        opts.exp_zero_exponents_end = end_flag
+        opts.compute_steps = False
+        prover = Proof_System.Proof_System(tm, opts, "")
+
+        ok, _ = prover.apply_diff_rule(diff_rule, (state_A, make_tape(x_expr, 3), 0))
+        self.assertTrue(ok)
+        self.assertEqual(prover.last_rule_var_info[x_var], (expected_req_cur_min, False, 2))
+
+        ok, _ = prover.apply_linear_rule(lin_rule, (state_A, make_tape(x_expr, 3), 0))
+        self.assertTrue(ok)
+        self.assertEqual(prover.last_rule_var_info[x_var], (expected_req_cur_min, False, 2))
+
   def test_not_implemented_error_in_apply_and_prove_rule(self):
     tm = IO.parse_tm("1RB1RC_1LC0RA_1RA1RD_---0RE_1RF1RE_1LG0LB_0LB0LF")
     self.options.prover_level = Proof_System.ProverLevel.ITERATED

@@ -1401,7 +1401,11 @@ class Proof_System:
       if gen_sim.num_rule_moves > prev_num_rule_moves and gen_sim.prover and gen_sim.prover.last_rule_var_info:
         for v, (req_cur_min, is_lim, req_min) in gen_sim.prover.last_rule_var_info.items():
           if v in min_val:
-            if not is_lim and req_min > 0 and req_cur_min - 1 < min_val[v]:
+            if (
+              not is_lim
+              and req_min > 0
+              and (req_cur_min if self.exp_zero_exponents_end else req_cur_min - 1) < min_val[v]
+            ):
               can_start_at_zero[v] = False
             if req_cur_min < min_val[v]:
               min_val[v] = req_cur_min
@@ -2051,7 +2055,9 @@ class Proof_System:
               # blocks must also be checked at the start of their last iteration
               # (ae.min_val(output) - diff - req_min).
               self.last_rule_var_info[in_var] = (
-                _ae_min_for_var(return_block.num, in_var, delta=-req_min + (0 if is_lim else 1)),
+                _ae_min_for_var(
+                  return_block.num, in_var, delta=-req_min + (0 if (is_lim or self.exp_zero_exponents_end) else 1)
+                ),
                 is_lim,
                 req_min,
               )
@@ -2165,7 +2171,9 @@ class Proof_System:
           is_lim = i == limit_index
           # WARNING: See apply_diff_rule — assumes no non-limiting decreasing AE blocks.
           self.last_rule_var_info[in_var] = (
-            _ae_min_for_var(new_block.num, in_var, delta=-req_min + (0 if is_lim else 1)),
+            _ae_min_for_var(
+              new_block.num, in_var, delta=-req_min + (0 if (is_lim or self.exp_zero_exponents_end) else 1)
+            ),
             is_lim,
             req_min,
           )
