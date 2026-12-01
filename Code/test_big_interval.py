@@ -429,6 +429,33 @@ class TestBigInterval(unittest.TestCase):
     self.assertGreater(bi_tm.lower, Knuth10(442057658762000, 7))
     self.assertLessEqual(bi_tm.upper, Knuth10(442057658764000, 7))
 
+  def test_nested_iterated_tower_lower_negative_offset(self):
+    # Regression test for Machines/7x2-a11-Pavel with --exp-zero-exponents-end:
+    # Nested Iterated_Expressions with g_k(x - d) (k >= 2, small d > 0) must still
+    # propagate lower bounds through _tower_lower instead of collapsing to start_val.
+    tm = IO.parse_tm("1RB0RA_1LC1LF_1RD0LB_1RA1LE_1RZ0LC_1RG1LD_0RG0RF")
+    m = Turing_Machine.Backsymbol_Macro_Machine(
+      Turing_Machine.Block_Macro_Machine(tm, 6, max_sim_steps_per_symbol=100_000),
+      max_sim_steps_per_symbol=1_000,
+    )
+    opts = Simulator.create_default_options()
+    opts.prover_level = Proof_System.ProverLevel.ITERATED
+    opts.limited_rules = True
+    opts.exp_zero_exponents_end = True
+    opts.compute_steps = False
+    sim = Simulator.Simulator(m, opts)
+    while sim.total_loops < 30_000 and sim.op_state == Turing_Machine.RUNNING:
+      sim.step(max_loops=30_000)
+
+    span_bi = sim.get_span().to_BigInterval()
+    max_span_bi = sim.get_max_span().to_BigInterval()
+    self.assertFalse(span_bi.is_wide(), f"span_bi unexpectedly wide: {span_bi}")
+    self.assertFalse(max_span_bi.is_wide(), f"max_span_bi unexpectedly wide: {max_span_bi}")
+    self.assertEqual(len(span_bi.lower.args), 9)
+    self.assertEqual(len(span_bi.upper.args), 9)
+    self.assertEqual(len(max_span_bi.lower.args), 9)
+    self.assertEqual(len(max_span_bi.upper.args), 9)
+
 
 if __name__ == "__main__":
   unittest.main()

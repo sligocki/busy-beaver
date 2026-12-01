@@ -1204,10 +1204,17 @@ def _tower_lower(expr, var, level_k: int, x_min_bi, env=None, _memo=None, _upper
               and in_x_min.lower >= BigInterval(int(math.ceil(-in_l[2] / (in_l[1] - 1))) + 1).lower
             )
           )
+          extra_loss = 0
+          if not ge_x and k_in >= 2 and in_l[0] == m_in and in_l[1] >= 1 and not isinstance(in_l[2], BigInterval):
+            d_loss = int(math.ceil(-in_l[2]))
+            if 0 < d_loss <= 10**9 and in_x_min.lower >= Knuth10(d_loss + 3):
+              ge_x = True
+              extra_loss = 1
           if in_l[0] == m_in and ge_x:
             h_r, m_r, a_r = r_l
+            total_loss = unroll_loss + extra_loss
             _memo[key] = (
-              (1, m_in * m_r, m_in * a_r - m_in * unroll_loss) if h_r == 0 else (h_r + 1, m_r, a_r - unroll_loss - 1)
+              (1, m_in * m_r, m_in * a_r - m_in * total_loss) if h_r == 0 else (h_r + 1, m_r, a_r - total_loss - 1)
             )
           else:
             _memo[key] = r_l
