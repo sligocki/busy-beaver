@@ -68,7 +68,7 @@ class BenchConfig:
   only_record_configs: bool = False
   exp_zero_exponents: bool = False
   exp_zero_exponents_start: bool = False
-  exp_zero_exponents_end: bool = False
+  exp_zero_exponents_end: bool = True
   exp_mod_iterated: bool = False
   expint_add: bool = True
   expint_mul: bool = True
@@ -135,6 +135,7 @@ CONFIG_PRESETS: dict[str, BenchConfig] = {
     backsymbol=False,
     limited_rules=False,
     exp_const_blocks=False,
+    exp_zero_exponents_end=False,
     use_big_interval=False,
   ),
   "default": BenchConfig(
@@ -189,9 +190,9 @@ CONFIG_PRESETS: dict[str, BenchConfig] = {
     name="plus_zero_exponents_start",
     exp_zero_exponents_start=True,
   ),
-  "plus_zero_exponents_end": BenchConfig(
-    name="plus_zero_exponents_end",
-    exp_zero_exponents_end=True,
+  "no_zero_exponents_end": BenchConfig(
+    name="no_zero_exponents_end",
+    exp_zero_exponents_end=False,
   ),
   "no_expint_add": BenchConfig(
     name="no_expint_add",
@@ -837,7 +838,7 @@ def run_one(entry):
   options.only_record_configs = bool(config.get("only_record_configs", False)) if use_prover else False
   options.exp_zero_exponents = bool(config.get("exp_zero_exponents", False)) if use_prover else False
   options.exp_zero_exponents_start = bool(config.get("exp_zero_exponents_start", False)) if use_prover else False
-  options.exp_zero_exponents_end = bool(config.get("exp_zero_exponents_end", False)) if use_prover else False
+  options.exp_zero_exponents_end = bool(config.get("exp_zero_exponents_end", True)) if use_prover else False
   options.exp_mod_iterated = bool(config.get("exp_mod_iterated", False)) if use_prover else False
   options.expint_add = bool(config.get("expint_add", True))
   options.expint_mul = bool(config.get("expint_mul", True))

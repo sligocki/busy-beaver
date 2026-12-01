@@ -179,22 +179,18 @@ def add_option_group(parser, default_prover_level: ProverLevel = DEFAULT_PROVER_
   )
   group.add_option(
     "--exp-zero-exponents",
-    action="store_true",
-    default=False,
-    help="Allow rules to start or end with 0-repetition blocks when safe (enables both "
-    "--exp-zero-exponents-start and --exp-zero-exponents-end) [Experimental]",
-  )
-  group.add_option(
     "--exp-zero-exponents-start",
+    dest="exp_zero_exponents_start",
     action="store_true",
     default=False,
     help="Allow rules to start with 0-repetition blocks when safe [Experimental]",
   )
   group.add_option(
-    "--exp-zero-exponents-end",
-    action="store_true",
-    default=False,
-    help="Allow rules to end with (or reach) 0-repetition blocks when safe [Experimental]",
+    "--no-zero-exponents-end",
+    dest="exp_zero_exponents_end",
+    action="store_false",
+    default=True,
+    help="Disable allowing rules to end with (or reach) 0-repetition blocks.",
   )
   group.add_option(
     "--exp-mod-iterated",
@@ -922,9 +918,10 @@ class Proof_System:
     # If self.frozen == True, no new rules will be proven.
     self.frozen = False
     self.prover_level = ProverLevel(options.prover_level)
-    exp_zero_exponents = getattr(options, "exp_zero_exponents", False)
-    self.exp_zero_exponents_start = exp_zero_exponents or getattr(options, "exp_zero_exponents_start", False)
-    self.exp_zero_exponents_end = exp_zero_exponents or getattr(options, "exp_zero_exponents_end", False)
+    self.exp_zero_exponents_start = getattr(options, "exp_zero_exponents_start", False) or getattr(
+      options, "exp_zero_exponents", False
+    )
+    self.exp_zero_exponents_end = getattr(options, "exp_zero_exponents_end", True)
     self.exp_mod_iterated = getattr(options, "exp_mod_iterated", False)
     Iterated_Expression.ALLOW_MOD_ITERATED = bool(self.exp_mod_iterated)
     self.expint_add = getattr(options, "expint_add", True)

@@ -184,7 +184,7 @@ class MacroSimulatorTest(unittest.TestCase):
       ("Machines/6x2-e21132-Pavel", 2.604, "((25 + 3^22147)/2)"),
       ("Machines/6x2-e36534-Pavel", 2.629, "((23 + 25 * 2^60682)/9)"),
       ("Machines/6x2-e78913", 2.662, "(1 + 3 * 2^131071)"),
-      ("Machines/6x2-e197282-Pavel", 2.698, "(-4 + 5 * 2^((-6 + 5 * 2^17)/2))"),
+      ("Machines/6x2-e197282-Pavel", 2.698, "(-4 + 5 * 2^(-3 + 5 * 2^16))"),
     ]
     for name, expected_tower, expected_formula in data:
       filename = os.path.join(self.root_dir, name)

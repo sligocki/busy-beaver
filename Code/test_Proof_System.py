@@ -263,6 +263,7 @@ class ProofSystemTest(unittest.TestCase):
     # Hand-built TM to demonstrate this situation simply.
     tm = IO.parse_tm("1RB------_0RB0LC1LD_0LC1RA---_1LD0LE---_1RA0LE---")
     self.options.prover_level = Proof_System.ProverLevel.EXP
+    self.options.exp_zero_exponents_end = False
     prover = Proof_System.Proof_System(tm, self.options, "")
 
     # Base rule:
@@ -379,6 +380,7 @@ class ProofSystemTest(unittest.TestCase):
     tm = Turing_Machine.Block_Macro_Machine(tm, 2)
     self.options.prover_level = Proof_System.ProverLevel.ITERATED
     self.options.compute_steps = False
+    self.options.exp_zero_exponents_end = False
     self.options.limited_rules = False
     prover = Proof_System.Proof_System(tm, self.options, "")
 
@@ -523,6 +525,7 @@ class ProofSystemTest(unittest.TestCase):
     self.options.prover_level = Proof_System.ProverLevel.ITERATED
     self.options.compute_steps = True
     self.options.limited_rules = False
+    self.options.exp_zero_exponents_end = False
     prover = Proof_System.Proof_System(tm, self.options, "")
 
     state_E = Turing_Machine.Simple_Machine_State(4)
@@ -677,6 +680,7 @@ class ProofSystemTest(unittest.TestCase):
     tm = IO.parse_tm("1RB------_0RB0LC1LD_0LC1RA---_1LD0LE---_1RA0LE---")
     self.options.prover_level = Proof_System.ProverLevel.EXP
     self.options.verbose_prover = True
+    self.options.exp_zero_exponents_end = False
     prover = Proof_System.Proof_System(tm, self.options, "")
 
     # Suppress the verbose output so test logs stay clean.
@@ -920,6 +924,7 @@ class ProofSystemTest(unittest.TestCase):
     self.options.prover_level = Proof_System.ProverLevel.ITERATED
     self.options.limited_rules = True
     self.options.compute_steps = False
+    self.options.exp_zero_exponents_end = False
     prover = Proof_System.Proof_System(tm, self.options, "")
 
     state_E = Turing_Machine.Simple_Machine_State(4)
@@ -1013,6 +1018,7 @@ class ProofSystemTest(unittest.TestCase):
     tm = IO.parse_tm("1RB------_0RB0LC1LD_0LC1RA---_1LD0LE---_1RA0LE---")
     self.options.prover_level = Proof_System.ProverLevel.EXP
     self.options.limited_rules = True
+    self.options.exp_zero_exponents_end = False
     prover = Proof_System.Proof_System(tm, self.options, "")
 
     state_A = Turing_Machine.Simple_Machine_State(0)
@@ -1273,8 +1279,10 @@ class ProofSystemTest(unittest.TestCase):
 
         res2 = prover.try_apply_a_rule(stripped_config, (state_A, tape2.copy(), 20))
         self.assertEqual(res2.condition, Proof_System.APPLY_RULE)
-        self.assertEqual(res2.new_tape.tape[0][1].num, 1)
-        self.assertEqual(res2.new_tape.tape[0][2].num, 2)
+        # 2^5 depletes to 0 under default exp_zero_exponents_end=True, leaving [0^inf, 1^2].
+        self.assertEqual(len(res2.new_tape.tape[0]), 2)
+        self.assertEqual(res2.new_tape.tape[0][1].symbol, 1)
+        self.assertEqual(res2.new_tape.tape[0][1].num, 2)
 
         res3 = prover.try_apply_a_rule(stripped_config, (state_A, tape3_alt, 30))
         self.assertEqual(res3.condition, Proof_System.APPLY_RULE)
@@ -1360,8 +1368,10 @@ class ProofSystemTest(unittest.TestCase):
 
         res_ok = prover_on.try_apply_a_rule(stripped_config, (state_A, tape2.copy(), 0))
         self.assertEqual(res_ok.condition, Proof_System.APPLY_RULE)
-        self.assertEqual(res_ok.new_tape.tape[0][1].num, 1)
-        self.assertEqual(res_ok.new_tape.tape[0][2].num, 2)
+        # 2^5 depletes to 0 under default exp_zero_exponents_end=True, leaving [0^inf, 1^2].
+        self.assertEqual(len(res_ok.new_tape.tape[0]), 2)
+        self.assertEqual(res_ok.new_tape.tape[0][1].symbol, 1)
+        self.assertEqual(res_ok.new_tape.tape[0][1].num, 2)
 
         tape3 = tape2.copy()
         tape3.tape[0][2].num = 3
@@ -1495,7 +1505,7 @@ class ProofSystemTest(unittest.TestCase):
   def test_exp_zero_exponents_start_and_end_split(self):
     import Green
 
-    def run_green20(start=False, end=False, both=False):
+    def run_green20(start=False, end=False):
       tm = Green.green_machine(20)
       tm = Turing_Machine.Block_Macro_Machine(tm, 1)
       tm = Turing_Machine.Backsymbol_Macro_Machine(tm)
@@ -1504,7 +1514,6 @@ class ProofSystemTest(unittest.TestCase):
       opts.limited_rules = True
       opts.exp_const_blocks = True
       opts.only_record_configs = True
-      opts.exp_zero_exponents = both
       opts.exp_zero_exponents_start = start
       opts.exp_zero_exponents_end = end
       opts.debug_reprove = True
@@ -1536,8 +1545,8 @@ class ProofSystemTest(unittest.TestCase):
     for r in sim_end.prover.rules.values():
       self.assertEqual(Proof_System._rule_zero_min_slots(r), ())
 
-    # Both (via --exp-zero-exponents): matches start=True, end=True.
-    sim_both = run_green20(both=True)
+    # Both enabled: Rule 0 has min 0 on growing block and min 1 on decreasing block.
+    sim_both = run_green20(start=True, end=True)
     r0_both = sim_both.prover.rules[0]
     self.assertEqual(r0_both.initial_tape.tape[1][-1].num.const, 0)
     self.assertEqual(r0_both.initial_tape.tape[1][-3].num.const, 1)
@@ -2078,11 +2087,12 @@ class TestProverLevelOptions(unittest.TestCase):
   def test_exp_zero_exponents_cli_options(self):
     tm = IO.parse_tm("1RB---_---0LA")
     cases = [
-      ([], False, False),
+      ([], False, True),
+      (["--no-zero-exponents-end"], False, False),
       (["--exp-zero-exponents"], True, True),
-      (["--exp-zero-exponents-start"], True, False),
-      (["--exp-zero-exponents-end"], False, True),
-      (["--exp-zero-exponents-start", "--exp-zero-exponents-end"], True, True),
+      (["--exp-zero-exponents-start"], True, True),
+      (["--exp-zero-exponents", "--no-zero-exponents-end"], True, False),
+      (["--exp-zero-exponents-start", "--no-zero-exponents-end"], True, False),
     ]
     for args, exp_start, exp_end in cases:
       with self.subTest(args=args):
