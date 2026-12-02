@@ -2046,7 +2046,7 @@ class ProofSystemTest(unittest.TestCase):
       deep = x_e
       for _ in range(1200):
         deep = Exp_Int.ExpInt([Exp_Int.ExpTerm(2, 1, deep)], 0, 1)
-      self.assertEqual(Rule_Func._expr_level(deep, x), 2)
+      self.assertEqual(deep.var_levels[x], 2)
     finally:
       Exp_Int.MAX_DEPTH = orig_max_depth
 

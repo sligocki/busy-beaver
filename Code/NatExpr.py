@@ -7,6 +7,9 @@ import math
 from Big_Interval import BigInterval
 
 
+_EMPTY_VAR_LEVELS: dict = {}
+
+
 def is_scalar(value) -> bool:
   return isinstance(value, (int, float, fractions.Fraction))
 
@@ -15,6 +18,13 @@ def is_const(value) -> bool:
   if is_scalar(value):
     return True
   return value.is_const
+
+
+def get_var_levels(value) -> dict:
+  """Return `{var: fgh_level}` for `value` (empty dict for constants)."""
+  if is_scalar(value):
+    return _EMPTY_VAR_LEVELS
+  return getattr(value, "var_levels", _EMPTY_VAR_LEVELS)
 
 
 def to_BigInterval(value, env=None):
@@ -274,6 +284,8 @@ def cmp_expr(a, b) -> int:
 
 class NatExpr(abc.ABC):
   """Abstract base class for all symbolic counts and expressions."""
+
+  var_levels: dict = _EMPTY_VAR_LEVELS
 
   @classmethod
   def wrap(cls, val):

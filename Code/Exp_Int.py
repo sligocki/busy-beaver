@@ -13,7 +13,7 @@ from functools import cached_property, cmp_to_key
 from Algebraic_Expression import Expression, div, min_val, substitute, variables
 from Big_Interval import BigInterval, Knuth10
 from Math import exp_mod, gcd, int_pow, lcm, prec_add, prec_mult
-from NatExpr import ConstInt, NatExpr, cmp_expr, expr_str, is_const, to_BigInterval
+from NatExpr import _EMPTY_VAR_LEVELS, ConstInt, NatExpr, cmp_expr, expr_str, get_var_levels, is_const, to_BigInterval
 
 # If x < 10^EXP_THRESHOLD, evaluate it as an int
 # if x > 10^EXP_THRESHOLD, only consider as formula
@@ -729,6 +729,18 @@ class ExpInt(NatExpr):
       self.rec_num_terms += getattr(term.exponent, "rec_num_terms", 0)
     if self.rec_num_terms > MAX_TERMS:
       raise ExpIntGaveUp(f"Too many subterms of ExpInt: {self.rec_num_terms}")
+    self.var_levels = self._compute_var_levels()
+
+  def _compute_var_levels(self) -> dict:
+    if self.is_const:
+      return _EMPTY_VAR_LEVELS
+    lvls: dict = {}
+    for term in self.terms:
+      for v, lvl in get_var_levels(term.exponent).items():
+        eff = max(2, lvl)
+        if eff > lvls.get(v, 0):
+          lvls[v] = eff
+    return lvls
 
   def normalize(self):
     common = gcd(self.const, self.denom)
@@ -903,6 +915,7 @@ class ExpInt(NatExpr):
   def __setstate__(self, state):
     self.__dict__.update(state)
     self.eval()
+    self.var_levels = self._compute_var_levels()
 
   @property
   def uparrow_size_approx(self) -> tuple:

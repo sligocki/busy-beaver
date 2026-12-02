@@ -10,7 +10,7 @@ from fractions import Fraction
 from functools import reduce
 
 from Big_Interval import BigInterval
-from NatExpr import NatExpr, expr_str, is_const, to_BigInterval
+from NatExpr import _EMPTY_VAR_LEVELS, NatExpr, expr_str, get_var_levels, is_const, to_BigInterval
 
 
 class BadOperation(Exception):
@@ -189,6 +189,10 @@ class Variable:
   def __hash__(self):
     return hash(self.id)
 
+  @property
+  def var_levels(self) -> dict:
+    return {self: 1}
+
 
 def Variable_from_string(input):
   if input[0] == "<" and input[1] == "x":
@@ -287,10 +291,25 @@ class Expression(NatExpr):
     self.terms = terms
     self.const = constant
     self.is_const = len(self.terms) == 0 and is_const(self.const)
+    self.var_levels = self._compute_var_levels()
+
+  def _compute_var_levels(self) -> dict:
+    if self.is_const:
+      return _EMPTY_VAR_LEVELS
+    lvls = dict(get_var_levels(self.const))
+    for term in self.terms:
+      for v, lvl in get_var_levels(term.coef).items():
+        if lvl > lvls.get(v, 0):
+          lvls[v] = lvl
+      for vp in term.vars:
+        if 1 > lvls.get(vp.var, 0):
+          lvls[vp.var] = 1
+    return lvls
 
   def __setstate__(self, state):
     self.__dict__.update(state)
     self.is_const = len(self.terms) == 0 and is_const(self.const)
+    self.var_levels = self._compute_var_levels()
 
   def _str_tokens(self):
     if len(self.terms) == 0:
