@@ -233,9 +233,10 @@ class Rule:
 
   def _format_rule(self, rule_type: str, start_config: str, transitions: list[tuple[str, str]]) -> str:
     iter_lines = "\n".join(f"  {lhs} -> {rhs}" for lhs, rhs in transitions)
+    level_str = f"{self.level}" if self.depth == self.level else f"{self.level} (depth {self.depth})"
     return (
       f"{rule_type} {self.num}\n"
-      f"Level: {self.level}\n"
+      f"Level: {level_str}\n"
       f"Start Config: {start_config}\n"
       f"Single Iter:\n{iter_lines}\n"
       f"Loops: {self.num_loops}\n"
@@ -254,7 +255,7 @@ class Diff_Rule(Rule):
     num_steps,
     num_loops,
     rule_num,
-    level: int,
+    depth: int,
     states_last_seen,
     left_dist: int | None = None,
     right_dist: int | None = None,
@@ -272,7 +273,8 @@ class Diff_Rule(Rule):
     self.initial_state = initial_state
     self.num_loops = num_loops
     self.num = rule_num  # Unique identifier.
-    self.level = level
+    self.level = 1
+    self.depth = depth
     self.states_last_seen = states_last_seen
     if left_dist is not None and right_dist is not None:
       self.make_limited(left_dist, right_dist)
@@ -450,7 +452,7 @@ class Iterated_Rule(Rule):
     num_loops,
     rule_num,
     states_last_seen,
-    level: int,
+    depth: int,
     initial_state=None,
   ):
     assert len(var_list) == len(min_list) == len(func_list)
@@ -471,7 +473,8 @@ class Iterated_Rule(Rule):
         min_list[i] = func.min
     self.min_list = min_list
 
-    self.level = level
+    self.level = max(func.level for func in self.func_list if func is not None)
+    self.depth = depth
     self.num_uses = 0
 
     # Figure out which (if any) exponents are decreasing.
@@ -497,7 +500,7 @@ class Iterated_Rule(Rule):
     num_loops,
     rule_num,
     states_last_seen,
-    level: int,
+    depth: int,
     initial_state=None,
   ):
     func_list = []
@@ -563,7 +566,7 @@ class Iterated_Rule(Rule):
       num_loops,
       rule_num,
       states_last_seen,
-      level,
+      depth,
       initial_state=initial_state,
     ), None
 
@@ -894,8 +897,8 @@ class Proof_System:
     # Stats
     self.num_rules = 0
     self.num_duplicate_rules = 0
-    self.num_rules_by_level = defaultdict(int)  # Count of rules proven at each level.
-    self.num_meta_diff_rules = 0  # Backward compat: Diff_Rules at level > 1.
+    self.num_rules_by_level = defaultdict(int)  # Count of rules proven at each power level.
+    self.num_meta_diff_rules = 0  # Diff_Rules with proof depth > 1.
     self.num_linear_rules = 0
     self.num_finite_linear_rules = 0
     # Number of rules with an exponent that decreases by > 1 and thus
@@ -904,9 +907,9 @@ class Proof_System:
     self.num_failed_proofs = 0
     self.num_loops = 0
     self.last_prove_fail_reason = None
-    # Tracks the highest level of any rule applied during the current inner
+    # Tracks the highest proof depth of any rule applied during the current inner
     # simulation (used only by frozen inner provers in prove_rule).
-    self.max_rule_level_used = 0
+    self.max_rule_depth_used = 0
     self.last_rule_var_info = None
     # TODO: Record how many steps are taken by recursive rules in simulator.
 
@@ -1043,7 +1046,7 @@ class Proof_System:
       is_good, res = self.apply_rule(rule, full_config)
       if is_good:
         result, large_delta = res
-        self.max_rule_level_used = max(self.max_rule_level_used, rule.level)
+        self.max_rule_depth_used = max(self.max_rule_depth_used, rule.depth)
         # Optimization: If we apply a rule and we are not trying to perform
         # recursive proofs, clear past configuration memory.
         # Likewise, even normal recursive proofs cannot use every subrule
@@ -1074,7 +1077,7 @@ class Proof_System:
 
   @staticmethod
   def _rule_priority(rule):
-    return (rule.level, rule.num)
+    return (rule.level, rule.depth, rule.num)
 
   def try_apply_a_limited_rule(self, stripped_config, full_config):
     (state, dir, stripped_tape_left, stripped_tape_right) = stripped_config
@@ -1164,7 +1167,7 @@ class Proof_System:
     self.num_rules += 1
     self.num_rules_by_level[rule.level] += 1
     if isinstance(rule, Diff_Rule):
-      if rule.level > 1:
+      if rule.depth > 1:
         self.num_meta_diff_rules += 1
       if rule.has_collatz_decrease:
         self.num_collatz_rules += 1
@@ -1235,7 +1238,7 @@ class Proof_System:
       gen_sim.prover = copy.copy(self)
       gen_sim.prover.frozen = True
       gen_sim.prover.past_configs = None
-      gen_sim.prover.max_rule_level_used = 0
+      gen_sim.prover.max_rule_depth_used = 0
       gen_sim.prover.last_rule_var_info = None
       gen_sim.prover.verbose_prefix = gen_sim.verbose_prefix + "  "
 
@@ -1434,12 +1437,12 @@ class Proof_System:
           print()
         return None
 
-    # Compute the rule level: 1 + the highest level of any rule used in the proof.
-    # Level 1 = proven from raw simulation; Level N = uses Level N-1 rules in proof.
+    # Compute the rule proof depth: 1 + the highest depth of any rule used in the proof.
+    # Depth 1 = proven from raw simulation; Depth N = uses Depth N-1 rules in proof.
     if self.prover_level >= ProverLevel.EXP:
-      rule_level = gen_sim.prover.max_rule_level_used + 1
+      rule_depth = gen_sim.prover.max_rule_depth_used + 1
     else:
-      rule_level = 1
+      rule_depth = 1
 
     # Compute the number of initial blocks touched on each side of the tape.
     for dir in range(2):
@@ -1546,7 +1549,7 @@ class Proof_System:
         gen_sim.num_loops,
         self.num_rules,
         states_last_seen,
-        rule_level,
+        rule_depth,
         initial_state=new_state,
       )
       if not rule:
@@ -1561,7 +1564,7 @@ class Proof_System:
             gen_sim.num_loops * perm_order,
             self.num_rules,
             states_last_seen,
-            rule_level,
+            rule_depth,
             initial_state=new_state,
           )
       if rule:
@@ -1639,7 +1642,7 @@ class Proof_System:
         num_steps,
         gen_sim.num_loops,
         self.num_rules,
-        rule_level,
+        rule_depth,
         states_last_seen=states_last_seen,
         left_dist=left_dist if self.options.limited_rules else None,
         right_dist=right_dist if self.options.limited_rules else None,

@@ -226,7 +226,7 @@ class ProofSystemTest(unittest.TestCase):
       num_steps,
       num_loops,
       rule_num,
-      level=1,
+      depth=1,
       states_last_seen={},
       left_dist=left_dist,
       right_dist=right_dist,
@@ -331,12 +331,13 @@ class ProofSystemTest(unittest.TestCase):
 
     # Check that rule was proven successfully
     self.assertTrue(meta_rule)
-    self.assertEqual(meta_rule.level, 2)
+    self.assertEqual(meta_rule.level, 1)
+    self.assertEqual(meta_rule.depth, 2)
 
-    # Check repr for level-2 Diff_Rule
+    # Check repr for depth-2 meta Diff_Rule
     r = repr(meta_rule)
     self.assertIn("Diff Rule", r)
-    self.assertIn("Level: 2", r)
+    self.assertIn("Level: 1 (depth 2)", r)
 
     # Test rule on an example:
     #   1^10 A> 0^20 2^40 -> 1^48 A> 0^58 2^2
@@ -870,7 +871,7 @@ class ProofSystemTest(unittest.TestCase):
       num_steps=Algebraic_Expression.ConstantToExpression(3),
       num_loops=2,
       rule_num=0,
-      level=1,
+      depth=1,
       states_last_seen={},
       left_dist=0,
       right_dist=2,
@@ -1070,10 +1071,12 @@ class ProofSystemTest(unittest.TestCase):
     stripped_config2 = Proof_System.strip_config(state_A, Turing_Machine.RIGHT, tape2.tape)
     meta_rule = prover.prove_rule(stripped_config2, full_config2, delta_loop=36)
     self.assertIsNotNone(meta_rule)
-    self.assertEqual(meta_rule.level, 2)
+    self.assertEqual(meta_rule.level, 1)
+    self.assertEqual(meta_rule.depth, 2)
     self.assertEqual(meta_rule.left_dist, 2)
     self.assertEqual(meta_rule.right_dist, 2)
     prover.add_rule(meta_rule, stripped_config2)
+    self.assertEqual(prover.num_meta_diff_rules, 1)
 
     # Apply the Level 2 Limited_Diff_Rule to a tape with completely different right-hand outer blocks!
     tape3 = Tape.Chain_Tape()
@@ -1146,7 +1149,7 @@ class ProofSystemTest(unittest.TestCase):
     diff_tape3.tape[0] = [Tape.Repeated_Symbol(1, 3)]
     diff_tape3.tape[1] = [Tape.Repeated_Symbol(2, -3)]
 
-    # Rule 1: Level 1, rule_num 1
+    # Rule 1: Depth 1, rule_num 1
     init_tape = tape.copy()
     init_tape.tape[0] = [Tape.Repeated_Symbol(1, Algebraic_Expression.Expression_from_string("(a+1)"))]
     init_tape.tape[1] = [Tape.Repeated_Symbol(2, Algebraic_Expression.Expression_from_string("(b+1)"))]
@@ -1157,12 +1160,12 @@ class ProofSystemTest(unittest.TestCase):
       num_steps=1,
       num_loops=1,
       rule_num=1,
-      level=1,
+      depth=1,
       states_last_seen={},
       left_dist=1,
       right_dist=1,
     )
-    # Rule 2: Level 1, rule_num 2 (later proven)
+    # Rule 2: Depth 1, rule_num 2 (later proven)
     r2 = Proof_System.Diff_Rule(
       init_tape.copy(),
       diff_tape2,
@@ -1170,12 +1173,12 @@ class ProofSystemTest(unittest.TestCase):
       num_steps=2,
       num_loops=2,
       rule_num=2,
-      level=1,
+      depth=1,
       states_last_seen={},
       left_dist=1,
       right_dist=1,
     )
-    # Rule 3: Level 2, rule_num 0 (lower rule_num, but higher level)
+    # Rule 3: Depth 2, rule_num 0 (lower rule_num, but higher depth)
     r3 = Proof_System.Diff_Rule(
       init_tape.copy(),
       diff_tape3,
@@ -1183,7 +1186,7 @@ class ProofSystemTest(unittest.TestCase):
       num_steps=3,
       num_loops=3,
       rule_num=0,
-      level=2,
+      depth=2,
       states_last_seen={},
       left_dist=1,
       right_dist=1,
@@ -1268,7 +1271,7 @@ class ProofSystemTest(unittest.TestCase):
           Algebraic_Expression.ConstantToExpression(7),
           num_loops=7,
           rule_num=1,
-          level=1,
+          depth=1,
           states_last_seen={},
           left_dist=rule_const2.left_dist if limited_rules else None,
           right_dist=rule_const2.right_dist if limited_rules else None,
@@ -1574,7 +1577,7 @@ class ProofSystemTest(unittest.TestCase):
       Algebraic_Expression.ConstantToExpression(1),
       num_loops=1,
       rule_num=0,
-      level=1,
+      depth=1,
       states_last_seen={},
     )
     var_a = a_expr.variable_restricted()
@@ -1591,7 +1594,7 @@ class ProofSystemTest(unittest.TestCase):
       num_loops=1,
       rule_num=1,
       states_last_seen={},
-      level=2,
+      depth=2,
       initial_state=state_A,
     )
     self.assertIsNone(err)
@@ -1701,7 +1704,7 @@ class ProofSystemTest(unittest.TestCase):
       Algebraic_Expression.ConstantToExpression(1),
       num_loops=1,
       rule_num=0,
-      level=1,
+      depth=1,
       states_last_seen={},
     )
     rule_l2 = Proof_System.Diff_Rule(
@@ -1711,7 +1714,7 @@ class ProofSystemTest(unittest.TestCase):
       Algebraic_Expression.ConstantToExpression(2),
       num_loops=10,
       rule_num=1,
-      level=2,
+      depth=2,
       states_last_seen={},
     )
 
@@ -1775,7 +1778,7 @@ class ProofSystemTest(unittest.TestCase):
       num_loops=1,
       rule_num=0,
       states_last_seen={},
-      level=2,
+      depth=2,
     )
     self.assertIsNone(rule)
     self.assertIn("Variable mismatch", err)
@@ -1808,7 +1811,7 @@ class ProofSystemTest(unittest.TestCase):
       num_loops=2,
       rule_num=0,
       states_last_seen={},
-      level=2,
+      depth=2,
     )
     self.assertIsNone(comp_err)
     self.assertIsNotNone(comp_rule)
@@ -1852,7 +1855,7 @@ class ProofSystemTest(unittest.TestCase):
         num_loops=5,
         rule_num=rule_num,
         states_last_seen={},
-        level=2,
+        depth=2,
         initial_state=state_A,
       )
       self.assertIsNone(err)
@@ -1933,7 +1936,7 @@ class ProofSystemTest(unittest.TestCase):
       rule0.num_steps,
       rule0.num_loops,
       rule0.num,
-      rule0.level,
+      rule0.depth,
       rule0.states_last_seen,
       left_dist=rule0.left_dist,
       right_dist=rule0.right_dist,
@@ -1982,7 +1985,8 @@ class ProofSystemTest(unittest.TestCase):
       sim.step()
     self.assertIn(2, sim.prover.rules)
     rule2 = sim.prover.rules[2]
-    self.assertEqual(rule2.level, 2)
+    self.assertEqual(rule2.level, 1)
+    self.assertEqual(rule2.depth, 2)
     self.assertEqual(rule2.initial_tape.tape[0][-3].num.const, 1)
     self.assertEqual(rule2.initial_tape.tape[0][-1].num.const, 1)
     self.assertEqual(rule2.initial_tape.tape[1][-1].num.const, 3)
@@ -1995,6 +1999,63 @@ class ProofSystemTest(unittest.TestCase):
         if isinstance(b.num, Algebraic_Expression.Algebraic_Expression):
           b.num = b.num.const + 10
     sim.prover._debug_reprove_rule(rule2, (rule2.initial_state, full_tape, 0))
+
+  def test_func_power_levels(self):
+    import Exp_Int
+    from Macro import Rule_Func
+
+    x = Algebraic_Expression.Variable()
+    x_e = Algebraic_Expression.VariableToExpression(x)
+    y = Algebraic_Expression.Variable()
+    y_e = Algebraic_Expression.VariableToExpression(y)
+
+    self.assertEqual(Rule_Func.Add_Func(x, 1, 2).level, 1)
+    self.assertEqual(Rule_Func.Subtract_Func(x, 1, 1).level, 1)
+    self.assertEqual(Rule_Func.Mult_Func(x, 1, 2, 1).level, 2)
+
+    # Polynomial Iterated_Func -> level 2
+    self.assertEqual(Rule_Func.Iterated_Func(x, 1, x_e * x_e).level, 2)
+
+    # Exponential step (2^x) -> level 3 (tetration when iterated)
+    exp_step = Exp_Int.exp_int(2, x_e)
+    self.assertEqual(Rule_Func.Iterated_Func(x, 1, exp_step).level, 3)
+
+    # Tetration step (2^^x) -> level 4 (pentation when iterated)
+    tet_step = Iterated_Expression(Exp_Int.exp_int(2, y_e), y, 1, x_e)
+    self.assertEqual(Rule_Func.Iterated_Func(x, 1, tet_step).level, 4)
+
+    # Pentation step -> level 5
+    z = Algebraic_Expression.Variable()
+    z_e = Algebraic_Expression.VariableToExpression(z)
+    pent_step = Iterated_Expression(Iterated_Expression(Exp_Int.exp_int(2, z_e), z, 1, y_e), y, 1, x_e)
+    self.assertEqual(Rule_Func.Iterated_Func(x, 1, pent_step).level, 5)
+
+    # Constant num_reps with var in start_val: (2^.)^3(x) is level 2 -> Iterated_Func is level 3
+    const_reps_step = Iterated_Expression(Exp_Int.exp_int(2, y_e), y, x_e, 3)
+    self.assertEqual(Rule_Func.Iterated_Func(x, 1, const_reps_step).level, 3)
+
+    # Variable num_reps where start_val has higher level than step_lvl + 1:
+    # (2^.)^x(pent_step(x)) has level max(3, 1, 4) = 4 -> Iterated_Func is level 5
+    high_start_step = Iterated_Expression(Exp_Int.exp_int(2, y_e), y, pent_step, x_e)
+    self.assertEqual(Rule_Func.Iterated_Func(x, 1, high_start_step).level, 5)
+
+  def test_nested_diff_rules_stay_level_1_with_increasing_depth(self):
+    # 1RB2RB---_1RC0LD1LB_2LA0LA0RA_1RD2LC2LB at block_size=1 proves a ladder of
+    # nested Diff_Rules. All should have power level 1, increasing depth, and
+    # count toward num_meta_diff_rules for depth > 1.
+    tm = IO.parse_tm("1RB2RB---_1RC0LD1LB_2LA0LA0RA_1RD2LC2LB")
+    macro_tm = Turing_Machine.Backsymbol_Macro_Machine(Turing_Machine.Block_Macro_Machine(tm, 1))
+    self.options.prover_level = Proof_System.ProverLevel.ITERATED
+    self.options.limited_rules = True
+    self.options.compute_steps = False
+    sim = Simulator.Simulator(macro_tm, self.options)
+    sim.loop_seek(500)
+
+    self.assertGreaterEqual(sim.prover.num_rules, 4)
+    self.assertEqual(dict(sim.prover.num_rules_by_level), {1: sim.prover.num_rules})
+    self.assertEqual(sim.prover.num_meta_diff_rules, sim.prover.num_rules - 1)
+    depths = sorted(r.depth for r in sim.prover.rules.values())
+    self.assertEqual(depths, list(range(1, sim.prover.num_rules + 1)))
 
 
 class TestProverLevelOptions(unittest.TestCase):

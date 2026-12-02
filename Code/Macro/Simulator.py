@@ -410,6 +410,8 @@ class Simulator:
       print("Rules proven:", self.prover.num_rules)
       for level in sorted(self.prover.num_rules_by_level):
         print(f"  Level {level} rules:", self.prover.num_rules_by_level[level])
+      if self.prover.num_meta_diff_rules:
+        print("  Meta diff rules (depth > 1):", self.prover.num_meta_diff_rules)
       print("Iterated rules proven:", self.prover.num_linear_rules)
       print("Collatz rules:", self.prover.num_collatz_rules)
       if self.prover.num_duplicate_rules:

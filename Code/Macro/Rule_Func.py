@@ -11,8 +11,62 @@ def ceil_div(a, b):
   return ((a - 1) // b) + 1
 
 
+def _expr_level(expr, var) -> int:
+  """FGH growth level of `expr` as a function of `var` (0 if independent of `var`)."""
+  # Constant with respect to `var`.
+  if var not in variables(expr):
+    return 0
+  # Polynomial Algebraic_Expression: level 1 for direct occurrences of `var`,
+  # plus recurse into `const` and `term.coef` in case they hold an ExpInt / Iterated_Expression.
+  if isinstance(expr, Expression):
+    lvls = [_expr_level(expr.const, var)]
+    for term in expr.terms:
+      lvls.append(_expr_level(term.coef, var))
+      if any(vp.var == var for vp in term.vars):
+        lvls.append(1)
+    return max(lvls)
+  # Exponential (e.g. b^exponent): level >= 2 if `var` appears in an exponent,
+  # or higher if an exponent/coef/const itself wraps a higher-level expression.
+  if isinstance(expr, ExpInt):
+    max_exp = max(_expr_level(t.exponent, var) for t in expr.terms)
+    exp_lvl = max(2, max_exp) if max_exp > 0 else 0
+    other_lvl = max([_expr_level(expr.const, var)] + [_expr_level(t.coef, var) for t in expr.terms])
+    return max(exp_lvl, other_lvl)
+  # Iterated expression f^n(start):
+  # - If `var` drives `num_reps`, iterating f (level `step_lvl`) raises growth to `step_lvl + 1`
+  #   (composed with `num_reps` and `start`).
+  # - Otherwise `var` only appears in `start` (constant `num_reps`), so growth stays at `max(start, step)`.
+  if isinstance(expr, Iterated_Expression):
+    reps_lvl = _expr_level(expr.num_reps, var)
+    step_lvl = _expr_level(expr.step_expr, expr.var)
+    start_lvl = _expr_level(expr.start_val, var)
+    if reps_lvl > 0:
+      return max(step_lvl + 1, reps_lvl, start_lvl)
+    return max(start_lvl, step_lvl)
+  # Linear combination of Iterated_Expressions: dominated by its highest-level term or const.
+  if isinstance(expr, Iterated_Math):
+    return max([_expr_level(expr.const, var)] + [_expr_level(t.it_expr, var) for t in expr.terms])
+  # Bare Variable or other linear expression depending on `var`.
+  return 1
+
+
+def _iterated_func_level(step_expr, var) -> int:
+  """Compute the FGH power level of `var -> step_expr(var)` when iterated.
+
+  Level 1: additive (x -> x + c), linear when iterated (f_1).
+  Level 2: multiplicative/polynomial (x -> m*x + b or x -> x^2), exponential when iterated (f_2).
+  Level 3: exponential step (x -> b^x), tetration when iterated (f_3).
+  Level k: f_{k-1} step, f_k when iterated.
+  """
+  step_lvl = _expr_level(step_expr, var)
+  assert step_lvl >= 1, (step_expr, var, step_lvl)
+  return step_lvl + 1
+
+
 class Func:
   """Abstract base class for various classes of functions."""
+
+  level: int
 
   def apply_rep(self, start, num_reps):
     raise NotImplementedError
@@ -26,6 +80,7 @@ class Iterated_Func(Func):
     self.min = min_val
     self.step_expr = step_expr
     self.is_decreasing = False
+    self.level = _iterated_func_level(step_expr, var)
 
     expr_vars = variables(step_expr)
     assert expr_vars.issubset({var}), f"step_expr {step_expr} contains other variables: {expr_vars}"
@@ -41,6 +96,8 @@ class Iterated_Func(Func):
 
 class Subtract_Func(Func):
   """Represents a function like: `x -> x - c`"""
+
+  level: int = 1
 
   def __init__(self, var, min, const):
     assert const > 0, const
@@ -69,6 +126,8 @@ class Subtract_Func(Func):
 class Add_Func(Func):
   """Represents a function like: `x -> x + c`"""
 
+  level: int = 1
+
   def __init__(self, var, min, const):
     assert const >= 0, const
     self.var = var
@@ -89,6 +148,8 @@ class Add_Func(Func):
 
 class Mult_Func(Func):
   """Represents a function like: `x -> m x + b`"""
+
+  level: int = 2
 
   def __init__(self, var, min, coef, const):
     assert coef > 0, coef
