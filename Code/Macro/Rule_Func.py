@@ -12,42 +12,76 @@ def ceil_div(a, b):
 
 
 def _expr_level(expr, var) -> int:
-  """FGH growth level of `expr` as a function of `var` (0 if independent of `var`)."""
-  # Constant with respect to `var`.
-  if var not in variables(expr):
-    return 0
-  # Polynomial Algebraic_Expression: level 1 for direct occurrences of `var`,
-  # plus recurse into `const` and `term.coef` in case they hold an ExpInt / Iterated_Expression.
-  if isinstance(expr, Expression):
-    lvls = [_expr_level(expr.const, var)]
-    for term in expr.terms:
-      lvls.append(_expr_level(term.coef, var))
-      if any(vp.var == var for vp in term.vars):
-        lvls.append(1)
-    return max(lvls)
-  # Exponential (e.g. b^exponent): level >= 2 if `var` appears in an exponent,
-  # or higher if an exponent/coef/const itself wraps a higher-level expression.
-  if isinstance(expr, ExpInt):
-    max_exp = max(_expr_level(t.exponent, var) for t in expr.terms)
-    exp_lvl = max(2, max_exp) if max_exp > 0 else 0
-    other_lvl = max([_expr_level(expr.const, var)] + [_expr_level(t.coef, var) for t in expr.terms])
-    return max(exp_lvl, other_lvl)
-  # Iterated expression f^n(start):
-  # - If `var` drives `num_reps`, iterating f (level `step_lvl`) raises growth to `step_lvl + 1`
-  #   (composed with `num_reps` and `start`).
-  # - Otherwise `var` only appears in `start` (constant `num_reps`), so growth stays at `max(start, step)`.
-  if isinstance(expr, Iterated_Expression):
-    reps_lvl = _expr_level(expr.num_reps, var)
-    step_lvl = _expr_level(expr.step_expr, expr.var)
-    start_lvl = _expr_level(expr.start_val, var)
-    if reps_lvl > 0:
-      return max(step_lvl + 1, reps_lvl, start_lvl)
-    return max(start_lvl, step_lvl)
-  # Linear combination of Iterated_Expressions: dominated by its highest-level term or const.
-  if isinstance(expr, Iterated_Math):
-    return max([_expr_level(expr.const, var)] + [_expr_level(t.it_expr, var) for t in expr.terms])
-  # Bare Variable or other linear expression depending on `var`.
-  return 1
+  """Iterative (stack-safe) FGH growth level of `expr` as a function of `var` (0 if independent)."""
+  memo: dict[tuple[int, int], int] = {}
+  stack: list[tuple[object, object, bool]] = [(expr, var, False)]
+
+  while stack:
+    cur, cur_var, expanded = stack.pop()
+    key = (id(cur), id(cur_var))
+    if key in memo:
+      continue
+
+    if not expanded:
+      # Constant with respect to `cur_var`.
+      if cur_var not in variables(cur):
+        memo[key] = 0
+        continue
+
+      if isinstance(cur, Expression):
+        children = [(cur.const, cur_var)] + [(t.coef, cur_var) for t in cur.terms]
+      elif isinstance(cur, ExpInt):
+        children = [(cur.const, cur_var)]
+        for t in cur.terms:
+          children.append((t.exponent, cur_var))
+          children.append((t.coef, cur_var))
+      elif isinstance(cur, Iterated_Expression):
+        children = [(cur.num_reps, cur_var), (cur.step_expr, cur.var), (cur.start_val, cur_var)]
+      elif isinstance(cur, Iterated_Math):
+        children = [(cur.const, cur_var)] + [(t.it_expr, cur_var) for t in cur.terms]
+      else:
+        # Bare Variable or other linear expression depending on `cur_var`.
+        memo[key] = 1
+        continue
+
+      stack.append((cur, cur_var, True))
+      for child, child_var in children:
+        if (id(child), id(child_var)) not in memo:
+          stack.append((child, child_var, False))
+    else:
+      # Polynomial Algebraic_Expression: level 1 for direct occurrences of `cur_var`,
+      # plus recurse into `const` and `term.coef` in case they hold an ExpInt / Iterated_Expression.
+      if isinstance(cur, Expression):
+        lvls = [memo[(id(cur.const), id(cur_var))]]
+        for term in cur.terms:
+          lvls.append(memo[(id(term.coef), id(cur_var))])
+          if any(vp.var == cur_var for vp in term.vars):
+            lvls.append(1)
+        memo[key] = max(lvls)
+      # Exponential (e.g. b^exponent): level >= 2 if `cur_var` appears in an exponent,
+      # or higher if an exponent/coef/const itself wraps a higher-level expression.
+      elif isinstance(cur, ExpInt):
+        max_exp = max(memo[(id(t.exponent), id(cur_var))] for t in cur.terms)
+        exp_lvl = max(2, max_exp) if max_exp > 0 else 0
+        other_lvl = max([memo[(id(cur.const), id(cur_var))]] + [memo[(id(t.coef), id(cur_var))] for t in cur.terms])
+        memo[key] = max(exp_lvl, other_lvl)
+      # Iterated expression f^n(start):
+      # - If `cur_var` drives `num_reps`, iterating f (level `step_lvl`) raises growth to `step_lvl + 1`
+      #   (composed with `num_reps` and `start_val`).
+      # - Otherwise `cur_var` only appears in `start_val` (constant `num_reps`), so growth stays at `max(start, step)`.
+      elif isinstance(cur, Iterated_Expression):
+        reps_lvl = memo[(id(cur.num_reps), id(cur_var))]
+        step_lvl = memo[(id(cur.step_expr), id(cur.var))]
+        start_lvl = memo[(id(cur.start_val), id(cur_var))]
+        if reps_lvl > 0:
+          memo[key] = max(step_lvl + 1, reps_lvl, start_lvl)
+        else:
+          memo[key] = max(start_lvl, step_lvl)
+      # Linear combination of Iterated_Expressions: dominated by its highest-level term or const.
+      elif isinstance(cur, Iterated_Math):
+        memo[key] = max([memo[(id(cur.const), id(cur_var))]] + [memo[(id(t.it_expr), id(cur_var))] for t in cur.terms])
+
+  return memo[(id(expr), id(var))]
 
 
 def _iterated_func_level(step_expr, var) -> int:

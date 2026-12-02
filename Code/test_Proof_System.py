@@ -2039,6 +2039,17 @@ class ProofSystemTest(unittest.TestCase):
     high_start_step = Iterated_Expression(Exp_Int.exp_int(2, y_e), y, pent_step, x_e)
     self.assertEqual(Rule_Func.Iterated_Func(x, 1, high_start_step).level, 5)
 
+    # Stack safety: deeply nested ExpInt tower (exceeding Python recursion limit)
+    orig_max_depth = Exp_Int.MAX_DEPTH
+    try:
+      Exp_Int.MAX_DEPTH = 2000
+      deep = x_e
+      for _ in range(1200):
+        deep = Exp_Int.ExpInt([Exp_Int.ExpTerm(2, 1, deep)], 0, 1)
+      self.assertEqual(Rule_Func._expr_level(deep, x), 2)
+    finally:
+      Exp_Int.MAX_DEPTH = orig_max_depth
+
   def test_nested_diff_rules_stay_level_1_with_increasing_depth(self):
     # 1RB2RB---_1RC0LD1LB_2LA0LA0RA_1RD2LC2LB at block_size=1 proves a ladder of
     # nested Diff_Rules. All should have power level 1, increasing depth, and
