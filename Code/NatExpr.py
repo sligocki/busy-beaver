@@ -22,8 +22,6 @@ def is_const(value) -> bool:
 
 def get_var_levels(value) -> dict:
   """Return `{var: fgh_level}` for `value` (empty dict for constants)."""
-  if is_scalar(value):
-    return _EMPTY_VAR_LEVELS
   return getattr(value, "var_levels", _EMPTY_VAR_LEVELS)
 
 
