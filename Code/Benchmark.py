@@ -33,7 +33,7 @@ import tempfile
 import time
 from typing import Any
 
-from Big_Interval import BigInterval, Knuth10
+from Big_Interval import BigInterval, IntervalWidth, Knuth10
 import Exp_Int
 import Features
 import IO
@@ -360,10 +360,15 @@ def decode_encoded_big_interval(enc: dict[str, Any] | None) -> BigInterval | Non
   return BigInterval(Knuth10(*bi_args[0]), Knuth10(*bi_args[1]))
 
 
-def is_wide_encoded(enc: dict[str, Any] | None) -> bool:
-  """Return True if an encoded benchmark value has a BigInterval that is too wide."""
+def encoded_interval_width(enc: dict[str, Any] | None) -> IntervalWidth:
+  """Return the 3-level IntervalWidth (NARROW/MEDIUM/WIDE) for an encoded benchmark value."""
   bi = decode_encoded_big_interval(enc)
-  return bi is not None and bi.is_wide()
+  return bi.width() if bi is not None else IntervalWidth.NARROW
+
+
+def is_wide_encoded(enc: dict[str, Any] | None) -> bool:
+  """Return True if an encoded benchmark value has a WIDE BigInterval."""
+  return encoded_interval_width(enc) == IntervalWidth.WIDE
 
 
 def scores_consistent(enc_a: dict[str, Any], enc_b: dict[str, Any]) -> bool:
@@ -1433,41 +1438,48 @@ def compare_runs(
   # =========================================================================
   lines.append("## 4. BigInterval Quality (Wide Interval Warnings)\n")
   lines.append(
-    "| Configuration | Wide TMs | Wide Halt Score | Wide Max Span | "
-    "Zero Lower Bound | -Fixed vs Base | +New Wide vs Base |"
+    "| Configuration | Wide TMs | Medium TMs | Wide Halt Score | Wide Max Span | "
+    "Zero Lower Bound | Wide (-Fix/+New) | Medium (-Fix/+New) |"
   )
-  lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
+  lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
 
   wide_summary: dict[str, Any] = {}
   new_wide_details: list[str] = []
   fixed_wide_details: list[str] = []
 
-  def _wide_info(rec: dict[str, Any] | None) -> tuple[bool, bool, bool]:
+  def _width_info(rec: dict[str, Any] | None) -> tuple[IntervalWidth, IntervalWidth, bool]:
     if not rec:
-      return False, False, False
+      return IntervalWidth.NARROW, IntervalWidth.NARROW, False
     halt_bi = decode_encoded_big_interval(rec.get("halt_score"))
     span_bi = decode_encoded_big_interval(rec.get("max_span"))
-    halt_wide = halt_bi is not None and halt_bi.is_wide()
-    span_wide = span_bi is not None and span_bi.is_wide()
-    zero_lo = (halt_wide and halt_bi.lower == Knuth10(0)) or (span_wide and span_bi.lower == Knuth10(0))
-    return halt_wide, span_wide, zero_lo
+    halt_w = halt_bi.width() if halt_bi is not None else IntervalWidth.NARROW
+    span_w = span_bi.width() if span_bi is not None else IntervalWidth.NARROW
+    zero_lo = (halt_w > IntervalWidth.NARROW and halt_bi is not None and halt_bi.lower == Knuth10(0)) or (
+      span_w > IntervalWidth.NARROW and span_bi is not None and span_bi.lower == Knuth10(0)
+    )
+    return halt_w, span_w, zero_lo
 
   for run_idx, (run_name, _, run_map) in enumerate(all_runs):
     n_wide_tms = 0
+    n_medium_tms = 0
     n_wide_halt = 0
     n_wide_span = 0
     n_zero_lower = 0
     fixed_wide: list[str] = []
     new_wide: list[str] = []
+    fixed_medium: list[str] = []
+    new_medium: list[str] = []
 
     for tm_str, r in run_map.items():
-      c_halt_w, c_span_w, c_zero_lo = _wide_info(r)
-      c_wide = c_halt_w or c_span_w
-      if c_wide:
+      c_halt_w, c_span_w, c_zero_lo = _width_info(r)
+      c_w = max(c_halt_w, c_span_w)
+      if c_w == IntervalWidth.WIDE:
         n_wide_tms += 1
-      if c_halt_w:
+      elif c_w == IntervalWidth.MEDIUM:
+        n_medium_tms += 1
+      if c_halt_w == IntervalWidth.WIDE:
         n_wide_halt += 1
-      if c_span_w:
+      if c_span_w == IntervalWidth.WIDE:
         n_wide_span += 1
       if c_zero_lo:
         n_zero_lower += 1
@@ -1477,39 +1489,70 @@ def compare_runs(
       br = base_by_tm.get(tm_str)
       if not br:
         continue
-      b_halt_w, b_span_w, _ = _wide_info(br)
-      b_wide = b_halt_w or b_span_w
-      if c_wide and not b_wide:
+      b_halt_w, b_span_w, _ = _width_info(br)
+      b_w = max(b_halt_w, b_span_w)
+      if c_w == IntervalWidth.WIDE and b_w < IntervalWidth.WIDE:
         new_wide.append(r["name"])
-        field = "halt_score" if c_halt_w else "max_span"
+        field = "halt_score" if c_halt_w == IntervalWidth.WIDE else "max_span"
         b_str = (br.get(field) or {}).get("str", "N/A")
         c_str = (r.get(field) or {}).get("str", "N/A")
         status_note = f", {br['status']}->{r['status']}" if br["status"] != r["status"] else ""
         new_wide_details.append(
-          f"- **[{run_name}]** `{r['name']}` (`{tm_str}`, {field}{status_note}): `{b_str}` -> `{c_str}`"
+          f"- **[{run_name}]** `{r['name']}` (`{tm_str}`, {field}, {b_w.name.lower()}->wide{status_note}): "
+          f"`{b_str}` -> `{c_str}`"
         )
-      elif b_wide and not c_wide:
+      elif b_w == IntervalWidth.WIDE and c_w < IntervalWidth.WIDE:
         fixed_wide.append(r["name"])
-        field = "halt_score" if (b_halt_w and r["status"] == "halt") else ("max_span" if b_span_w else "halt_score")
+        field = (
+          "halt_score"
+          if (b_halt_w == IntervalWidth.WIDE and r["status"] == "halt")
+          else ("max_span" if b_span_w == IntervalWidth.WIDE else "halt_score")
+        )
         b_str = (br.get(field) or {}).get("str", "N/A")
         c_str = (r.get(field) or {}).get("str", "N/A")
         status_note = f", {br['status']}->{r['status']}" if br["status"] != r["status"] else ""
         fixed_wide_details.append(
-          f"- **[{run_name}]** `{r['name']}` (`{tm_str}`, {field}{status_note}): `{b_str}` -> `{c_str}`"
+          f"- **[{run_name}]** `{r['name']}` (`{tm_str}`, {field}, wide->{c_w.name.lower()}{status_note}): "
+          f"`{b_str}` -> `{c_str}`"
+        )
+      elif c_w == IntervalWidth.MEDIUM and b_w == IntervalWidth.NARROW:
+        new_medium.append(r["name"])
+        field = "halt_score" if c_halt_w == IntervalWidth.MEDIUM else "max_span"
+        b_str = (br.get(field) or {}).get("str", "N/A")
+        c_str = (r.get(field) or {}).get("str", "N/A")
+        status_note = f", {br['status']}->{r['status']}" if br["status"] != r["status"] else ""
+        new_wide_details.append(
+          f"- **[{run_name}]** `{r['name']}` (`{tm_str}`, {field}, narrow->medium{status_note}): `{b_str}` -> `{c_str}`"
+        )
+      elif b_w == IntervalWidth.MEDIUM and c_w == IntervalWidth.NARROW:
+        fixed_medium.append(r["name"])
+        field = (
+          "halt_score"
+          if (b_halt_w == IntervalWidth.MEDIUM and r["status"] == "halt")
+          else ("max_span" if b_span_w == IntervalWidth.MEDIUM else "halt_score")
+        )
+        b_str = (br.get(field) or {}).get("str", "N/A")
+        c_str = (r.get(field) or {}).get("str", "N/A")
+        status_note = f", {br['status']}->{r['status']}" if br["status"] != r["status"] else ""
+        fixed_wide_details.append(
+          f"- **[{run_name}]** `{r['name']}` (`{tm_str}`, {field}, medium->narrow{status_note}): `{b_str}` -> `{c_str}`"
         )
 
     wide_summary[run_name] = {
       "wide_tms": n_wide_tms,
+      "medium_tms": n_medium_tms,
       "wide_halt_score": n_wide_halt,
       "wide_max_span": n_wide_span,
       "zero_lower": n_zero_lower,
       "fixed_wide": fixed_wide,
       "new_wide": new_wide,
+      "fixed_medium": fixed_medium,
+      "new_medium": new_medium,
     }
 
     lines.append(
-      f"| `{run_name}` | {n_wide_tms:_} | {n_wide_halt:_} | {n_wide_span:_} | "
-      f"{n_zero_lower:_} | -{len(fixed_wide):_} | +{len(new_wide):_} |"
+      f"| `{run_name}` | {n_wide_tms:_} | {n_medium_tms:_} | {n_wide_halt:_} | {n_wide_span:_} | "
+      f"{n_zero_lower:_} | -{len(fixed_wide):_}/+{len(new_wide):_} | -{len(fixed_medium):_}/+{len(new_medium):_} |"
     )
   lines.append("")
   if fixed_wide_details:
@@ -1671,6 +1714,10 @@ def compare_runs(
       "base_wide_tms": base_wide["wide_tms"],
       "fixed_wide": len(wd["fixed_wide"]),
       "new_wide": len(wd["new_wide"]),
+      "medium_tms": wd["medium_tms"],
+      "base_medium_tms": base_wide["medium_tms"],
+      "fixed_medium": len(wd["fixed_medium"]),
+      "new_medium": len(wd["new_medium"]),
       "failed_proofs_tms": fp["tms_with_failed_proofs"],
       "base_failed_proofs_tms": base_fp["tms_with_failed_proofs"],
     }
@@ -1786,6 +1833,12 @@ def evaluate_verdict(
   elif wide_delta < 0:
     improvements.append(f"wide intervals {wide_delta:+d}")
 
+  medium_delta = metrics.get("medium_tms", 0) - metrics.get("base_medium_tms", 0)
+  if medium_delta > 0:
+    soft_warnings.append(f"medium intervals +{medium_delta}")
+  elif medium_delta < 0:
+    improvements.append(f"medium intervals {medium_delta:+d}")
+
   fp_delta = metrics["failed_proofs_tms"] - metrics["base_failed_proofs_tms"]
   if fp_delta > 0:
     soft_warnings.append(f"failed-proof TMs +{fp_delta}")
@@ -1855,9 +1908,74 @@ def format_cli_summary(
   out: list[str] = []
 
   def _fmt_line(status: str, label: str, value: str) -> str:
-    tag = {"green": "[+]", "yellow": "[=]", "red": "[-]"}[status]
+    tag = {"green": "[+]", "yellow": "[=]", "red": "[-]", "": "   "}[status]
     line = f"  {tag} {label:<22} {value}"
     return _colorize(line, status, use_color)
+
+  if not comparisons:
+    cov = summary.get("coverage", {}).get(base_name, {})
+    rt = summary.get("runtime", {}).get(base_name, {})
+    unk = summary.get("undecided", {}).get(base_name, {})
+    wd = summary.get("wide_intervals", {}).get(base_name, {})
+    fp = summary.get("failed_proofs", {}).get(base_name, {})
+    c_err = len(summary.get("correctness_errors", []))
+
+    out.append(f"=== Benchmark Status: {base_name} ({dataset}, {num_tms:_} TMs) ===")
+    out.append(_fmt_line("green" if c_err == 0 else "red", "Correctness:", f"{c_err} errors"))
+
+    n_exc = cov.get("exceptions", 0)
+    out.append(_fmt_line("green" if n_exc == 0 else "red", "Exceptions:", f"{n_exc:_}"))
+
+    decided = cov.get("decided", 0)
+    out.append(
+      _fmt_line(
+        "",
+        "Decided TMs:",
+        f"{decided:_} / {num_tms:_} ({cov.get('halt', 0):_} halt, {cov.get('inf', 0):_} inf, "
+        f"{cov.get('unknown', 0):_} unknown)",
+      )
+    )
+
+    if rt.get("common_decided", 0) > 0:
+      rt_val = f"{rt['cand_sim_us'] / 1e6:.2f}s sim ({rt['cand_eval_us'] / 1e6:.2f}s eval, {rt['cand_loops']:_} loops)"
+    else:
+      rt_val = "N/A"
+    out.append(_fmt_line("", "Decided Runtime:", rt_val))
+
+    if unk.get("undecided_count", 0) > 0:
+      ms_val = (
+        f"{unk.get('reached_count', 0):_} / {unk['undecided_count']:_} "
+        f"({unk.get('cand_ms_time_us', 0) / 1e6:.2f}s, {unk.get('cand_ms_loops', 0):_} loops)"
+      )
+    else:
+      ms_val = "N/A"
+    out.append(_fmt_line("", "Milestones Reached:", ms_val))
+
+    n_wide = wd.get("wide_tms", 0)
+    n_med = wd.get("medium_tms", 0)
+    n_zero = wd.get("zero_lower", 0)
+    out.append(
+      _fmt_line(
+        "",
+        "BigInterval Width:",
+        f"wide {n_wide:_}, medium {n_med:_} (zero-lower: {n_zero:_})",
+      )
+    )
+
+    fp_tms = fp.get("tms_with_failed_proofs", 0)
+    fp_total = fp.get("total_failed_proofs", 0)
+    fp_proven = fp.get("total_rules_proven", 0)
+    out.append(
+      _fmt_line(
+        "",
+        "Failed Proofs:",
+        f"{fp_tms:_} TMs ({fp_total:_} failed, {fp_proven:_} proven)",
+      )
+    )
+
+    if report_path is not None:
+      out.append(f"  Full report: {report_path}")
+    return "\n".join(out)
 
   for cand_name, m in comparisons.items():
     out.append(f"=== Benchmark Summary: {base_name} vs {cand_name} ({dataset}, {num_tms:_} TMs) ===")
@@ -1937,13 +2055,23 @@ def format_cli_summary(
       sp_val = "N/A"
     out.append(_fmt_line(sp_status, "Undecided Max-Span:", sp_val))
 
-    # 8. Wide BigIntervals (warning if worse)
+    # 8. BigInterval Width (wide & medium; warning if worse)
     wd_delta = m["wide_tms"] - m["base_wide_tms"]
-    wd_status = "green" if wd_delta < 0 else ("red" if wd_delta > 0 else "yellow")
-    wd_val = f"{m['wide_tms']} vs {m['base_wide_tms']} (-{m['fixed_wide']} fixed / +{m['new_wide']} new)"
-    if wd_delta > 0:
+    md_delta = m.get("medium_tms", 0) - m.get("base_medium_tms", 0)
+    if wd_delta > 0 or md_delta > 0:
+      wd_status = "red"
+    elif wd_delta < 0 or md_delta < 0:
+      wd_status = "green"
+    else:
+      wd_status = "yellow"
+    wd_val = (
+      f"wide {m['wide_tms']} vs {m['base_wide_tms']} (-{m['fixed_wide']}/+{m['new_wide']}), "
+      f"medium {m.get('medium_tms', 0)} vs {m.get('base_medium_tms', 0)} "
+      f"(-{m.get('fixed_medium', 0)}/+{m.get('new_medium', 0)})"
+    )
+    if wd_delta > 0 or md_delta > 0:
       wd_val += " [warning]"
-    out.append(_fmt_line(wd_status, "Wide BigIntervals:", wd_val))
+    out.append(_fmt_line(wd_status, "BigInterval Width:", wd_val))
 
     # 9. Failed Proofs (TMs only)
     fp_delta = m["failed_proofs_tms"] - m["base_failed_proofs_tms"]
@@ -2031,6 +2159,25 @@ def main(argv: list[str] | None = None) -> int:
 
   default_jobs = max(1, (os.cpu_count() or 2) - 1)
 
+  # Subcommand: status (run working tree and print summary + report)
+  p_status = subparsers.add_parser(
+    "status",
+    help="Run benchmark on working tree and print status summary (optional feature names / simulator flags)",
+    description=(
+      "Run benchmark on the current working tree and print a concise status summary + full Markdown report.\n"
+      "Examples:\n"
+      "  Benchmark.py status\n"
+      "  Benchmark.py status --full\n"
+      "  Benchmark.py status mod-iterated\n"
+      "  Benchmark.py status -b\n"
+    ),
+    formatter_class=argparse.RawDescriptionHelpFormatter,
+  )
+  _add_common_run_args(p_status, default_jobs)
+  p_status.add_argument("--debug-reprove", action="store_true", default=False, help="Enable --debug-reprove in prover")
+  p_status.add_argument("--markdown", type=Path, help="Optional path to save full Markdown report")
+  p_status.add_argument("--color", choices=["auto", "always", "never"], default="auto")
+
   # Subcommand: feature (default vs default + toggled feature(s) / simulator flags)
   feat_names = ", ".join(f.cli_name for f in Features.FEATURES)
   p_feat = subparsers.add_parser(
@@ -2097,10 +2244,40 @@ def main(argv: list[str] | None = None) -> int:
   p_mat.add_argument("--color", choices=["auto", "always", "never"], default="auto")
 
   args, unknown_args = parser.parse_known_args(argv)
-  if args.subcommand not in ("feature", "diff") and unknown_args:
+  if args.subcommand not in ("status", "feature", "diff") and unknown_args:
     parser.error(f"unrecognized arguments: {' '.join(unknown_args)}")
 
-  if args.subcommand == "feature":
+  if args.subcommand == "status":
+    sim_flags = list(unknown_args)
+    if sim_flags and sim_flags[0] == "--":
+      sim_flags = sim_flags[1:]
+    try:
+      cfg = BenchConfig.from_flags(sim_flags) if sim_flags else CONFIG_PRESETS["default"]
+    except ValueError as e:
+      parser.error(str(e))
+    if args.debug_reprove:
+      cfg = dataclasses.replace(cfg, debug_reprove=True)
+    dataset_arg = "full" if args.full else args.dataset
+    dataset_path, entries = load_dataset(dataset_arg)
+    dataset_name = dataset_path.stem.removesuffix(".jsonl")
+
+    print(f"Running '{cfg.name}' on {len(entries)} TMs ({dataset_name}, jobs={args.jobs})...")
+    _, meta, res = run_benchmark_config(
+      entries=entries,
+      config=cfg,
+      dataset_name=dataset_name,
+      undecided_mode=args.undecided_mode,
+      max_loops_override=args.max_loops,
+      time_limit_sec=args.time_limit,
+      jobs=args.jobs,
+      loop_multiplier=args.loop_multiplier,
+    )
+    summary, report_md = compare_runs(meta, res, [])
+    report_path = args.markdown or _default_report_path("status", f"{dataset_name}_{cfg.name}")
+    _save_and_print_report(summary, report_md, report_path, color_mode=args.color)
+    return 0 if summary["correctness_passed"] else 1
+
+  elif args.subcommand == "feature":
     sim_flags = list(unknown_args)
     if sim_flags and sim_flags[0] == "--":
       sim_flags = sim_flags[1:]

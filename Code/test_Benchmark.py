@@ -428,6 +428,7 @@ class BenchmarkTest(unittest.TestCase):
     cand_meta = {"config_name": "cand", "git_sha": "def5678"}
 
     tight_enc = encode_knuth10_interval(BigInterval(Knuth10(3010, 1), Knuth10(3012, 1)))
+    medium_enc = encode_knuth10_interval(BigInterval(Knuth10(1000, 1), Knuth10(10001, 1)))
     wide_zero_enc = encode_knuth10_interval(BigInterval(Knuth10(0), Knuth10(442057658763040, 7)))
     wide_arrow_enc = encode_knuth10_interval(
       BigInterval(Knuth10(2161856886993690, 0, 1, 7), Knuth10(2161856886993945, 0, 1, 0, 1))
@@ -453,26 +454,39 @@ class BenchmarkTest(unittest.TestCase):
         "exception_str": "",
       }
 
-    # TM1: fixed wide interval (wide in base -> tight in cand)
-    # TM2: regressed wide interval (tight in base -> wide in cand)
+    # TM1: fixed wide interval (wide in base -> narrow in cand)
+    # TM2: regressed wide interval (narrow in base -> wide in cand)
+    # TM3: regressed medium interval (narrow in base -> medium in cand)
     base_results = [
       _rec("TM1", "Fixed-TM", wide_zero_enc, wide_zero_enc),
       _rec("TM2", "Regressed-TM", tight_enc, tight_enc),
+      _rec("TM3", "Medium-TM", tight_enc, tight_enc),
     ]
     cand_results = [
       _rec("TM1", "Fixed-TM", tight_enc, tight_enc),
       _rec("TM2", "Regressed-TM", wide_arrow_enc, wide_arrow_enc),
+      _rec("TM3", "Medium-TM", medium_enc, medium_enc),
     ]
     summary, report = compare_runs(base_meta, base_results, [(cand_meta, cand_results)])
     self.assertIn("## 4. BigInterval Quality (Wide Interval Warnings)", report)
     self.assertIn("### Fixed Wide Intervals (Improvements vs Baseline)", report)
     self.assertIn("### Newly Wide Intervals (Regressions vs Baseline)", report)
     self.assertEqual(summary["wide_intervals"]["base"]["wide_tms"], 1)
+    self.assertEqual(summary["wide_intervals"]["base"]["medium_tms"], 0)
     self.assertEqual(summary["wide_intervals"]["base"]["zero_lower"], 1)
     self.assertEqual(summary["wide_intervals"]["cand"]["wide_tms"], 1)
+    self.assertEqual(summary["wide_intervals"]["cand"]["medium_tms"], 1)
     self.assertEqual(summary["wide_intervals"]["cand"]["zero_lower"], 0)
     self.assertEqual(summary["wide_intervals"]["cand"]["fixed_wide"], ["Fixed-TM"])
     self.assertEqual(summary["wide_intervals"]["cand"]["new_wide"], ["Regressed-TM"])
+    self.assertEqual(summary["wide_intervals"]["cand"]["new_medium"], ["Medium-TM"])
+
+    # Single-run status summary (no candidates) renders cleanly
+    status_summary, _ = compare_runs(cand_meta, cand_results, [])
+    cli_status = format_cli_summary(status_summary, use_color=False)
+    self.assertIn("=== Benchmark Status: cand", cli_status)
+    self.assertIn("Decided TMs:", cli_status)
+    self.assertIn("wide 1, medium 1", cli_status)
 
   def test_compare_reports_failed_proofs_improvements_and_regressions(self):
     base_meta = {"config_name": "base", "git_sha": "abc1234"}
