@@ -476,6 +476,84 @@ class TestBigInterval(unittest.TestCase):
     self.assertEqual(len(max_span_bi.lower.args), 9)
     self.assertEqual(len(max_span_bi.upper.args), 9)
 
+  def test_knuth10_div10_and_apply_gk_edges(self):
+    # div10 across all regimes: small int, a[0] > C, a[0] == C with borrow from a[1] and a[2]
+    self.assertEqual(Knuth10(55).div10(), Knuth10(5))
+    self.assertEqual(Knuth10(Knuth10.C + 5, 1).div10(), Knuth10(Knuth10.C + 4, 1))
+    self.assertEqual(Knuth10(Knuth10.C, 2).div10(), Knuth10(10 ** (Knuth10.C - 1), 1))
+    self.assertEqual(Knuth10(Knuth10.C, 0, 1).div10(), Knuth10(10 ** (Knuth10.C - 1), Knuth10.MAX_A))
+    self.assertEqual(Knuth10(Knuth10.C).div10(), Knuth10(Knuth10.C // 10))
+
+    # apply_gk edge cases: n=0, n=1, n=2, n > 2, MAX_A overflow (lower & upper), len(a) == k+2
+    self.assertEqual(Knuth10(0).apply_gk(2), Knuth10(1))
+    self.assertEqual(Knuth10(1).apply_gk(2), Knuth10(10))
+    self.assertEqual(Knuth10(2).apply_gk(2), Knuth10(10).apply_gk(1))
+    self.assertGreater(Knuth10(5).apply_gk(2), Knuth10(2).apply_gk(2))
+    # MAX_A overflow at level k=2
+    at_max_small = Knuth10(Knuth10.C, 0, Knuth10.MAX_A)
+    self.assertEqual(at_max_small.apply_gk(2, is_upper=True), Knuth10(Knuth10.C + 1, 0, 0, 1))
+    self.assertEqual(at_max_small.apply_gk(2, is_upper=False), Knuth10(10 ** (Knuth10.C - 1), 0, Knuth10.MAX_A))
+    at_max_large = Knuth10(10**10, 0, Knuth10.MAX_A)
+    self.assertEqual(at_max_large.apply_gk(2, is_upper=False), Knuth10(Knuth10.C, 0, 0, 1))
+    # len(a) == k + 2 boundary
+    above_k = Knuth10(Knuth10.C, 0, 0, 1)
+    self.assertEqual(above_k.apply_gk(2, is_upper=False), above_k.safe_upper_bound())
+    # len(a) > k + 2
+    far_above = Knuth10(Knuth10.C, 0, 0, 0, 1)
+    self.assertEqual(far_above.apply_gk(2, is_upper=False), far_above)
+    self.assertEqual(far_above.apply_gk(2, is_upper=True), far_above.safe_upper_bound())
+
+  def test_biginterval_pow_truediv_cmp_repr_edges(self):
+    from Big_Interval import NotComparable
+
+    # __repr__ for exact and interval BigIntervals
+    self.assertIn("BigInterval", repr(BigInterval(42)))
+    self.assertIn("BigInterval", repr(BigInterval(Knuth10(10), Knuth10(20))))
+
+    # __pow__ edge cases: non-BigInterval exponent, base 0/1 with huge exponent, base >= 10,
+    # base >= 2 with tetration exponent, huge base > 10 with huge exponent, float OverflowError path
+    huge_exp = BigInterval(Knuth10(Knuth10.C + 5, 2), Knuth10(Knuth10.C + 5, 2))
+    p1 = BigInterval(1) ** huge_exp
+    self.assertEqual((p1.lower, p1.upper), (Knuth10(1), Knuth10(1)))
+    p0 = BigInterval(0) ** huge_exp
+    self.assertEqual((p0.lower, p0.upper), (Knuth10(0), Knuth10(0)))
+    p2_10 = BigInterval(2) ** 10
+    self.assertEqual((p2_10.lower, p2_10.upper), (Knuth10(1024), Knuth10(1024)))
+    # Base >= 10 with huge exponent
+    p10 = BigInterval(12) ** huge_exp
+    self.assertLessEqual(p10.lower, p10.upper)
+    # Base >= 2 with tetration-level exponent (len(args) >= 3)
+    tet_exp = BigInterval(Knuth10(Knuth10.C, 0, 1), Knuth10(Knuth10.C, 0, 1))
+    p2_tet = BigInterval(2) ** tet_exp
+    self.assertEqual(p2_tet.lower, tet_exp.lower)
+    self.assertLessEqual(p2_tet.lower, p2_tet.upper)
+    # Huge base > 10 with huge exponent (hits mul_upper branch)
+    p_huge = BigInterval(Knuth10(Knuth10.C, 1), Knuth10(Knuth10.C, 1)) ** huge_exp
+    self.assertLessEqual(p_huge.lower, p_huge.upper)
+    # Base = 10^400 (triggers float OverflowError in math.log10(b) inside get_lower/upper_power)
+    huge_b = BigInterval(10**400)
+    p_ovf = huge_b ** BigInterval(10**400)
+    self.assertLessEqual(p_ovf.lower, p_ovf.upper)
+
+    # __truediv__ edge cases: ZeroDivisionError, non-BigInterval divisor, large divisor (> 10), NotImplemented
+    with self.assertRaises(ZeroDivisionError):
+      _ = BigInterval(10) / 0
+    with self.assertRaises(ZeroDivisionError):
+      _ = BigInterval(10) / BigInterval(0, 5)
+    d10 = BigInterval(100) / 10
+    self.assertEqual((d10.lower, d10.upper), (Knuth10(10), Knuth10(10)))
+    d_large = BigInterval(Knuth10(Knuth10.C + 5, 1), Knuth10(Knuth10.C + 5, 1)) / BigInterval(1000)
+    self.assertLessEqual(d_large.lower, d_large.upper)
+    # Dividing by a huge (non-eval) BigInterval returns NotImplemented -> TypeError from `/`
+    with self.assertRaises(TypeError):
+      _ = huge_exp / huge_exp
+
+    # cmp: <, >, and NotComparable (overlapping intervals)
+    self.assertEqual(BigInterval(5).cmp(10), -1)
+    self.assertEqual(BigInterval(10).cmp(5), 1)
+    with self.assertRaises(NotComparable):
+      BigInterval(Knuth10(5), Knuth10(15)).cmp(BigInterval(Knuth10(10), Knuth10(20)))
+
 
 if __name__ == "__main__":
   unittest.main()

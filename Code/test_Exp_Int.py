@@ -601,6 +601,75 @@ class ExpIntTest(unittest.TestCase):
     self.assertEqual(sign(exp_int(2, nested) - exp_int(2, direct)), -1)
     self.assertEqual(sign(exp_int(2, direct) - exp_int(2, nested)), 1)
 
+  def test_exp_ge_2_cases(self):
+    from Iterated_Expression import Iterated_Expression
+
+    x = Variable()
+    xe = VariableToExpression(x)
+
+    # Constant ints
+    self.assertFalse(Exp_Int._exp_ge_2(1))
+    self.assertTrue(Exp_Int._exp_ge_2(2))
+    # Huge constant ExpInt (try_eval is None)
+    huge_pos = exp_int(2, exp_int(2, 100))
+    huge_neg = -huge_pos
+    self.assertTrue(Exp_Int._exp_ge_2(huge_pos))
+    self.assertFalse(Exp_Int._exp_ge_2(huge_neg))
+    # Symbolic ExpInt
+    self.assertTrue(Exp_Int._exp_ge_2(exp_int(2, xe + 1)))  # min_val = 2 >= 2
+    self.assertFalse(Exp_Int._exp_ge_2(exp_int(2, xe)))  # min_val = 1 < 2
+    self.assertTrue(Exp_Int._exp_ge_2(exp_int(2, xe + exp_int(2, 100))))  # huge const min_val
+    # Symbolic Expression
+    self.assertTrue(Exp_Int._exp_ge_2(xe + 2))
+    self.assertFalse(Exp_Int._exp_ge_2(xe + 1))
+    # Unsupported symbolic type (Iterated_Expression)
+    self.assertFalse(Exp_Int._exp_ge_2(Iterated_Expression(exp_int(2, xe), x, 1, xe)))
+
+  def test_tighten_sub_lower_and_term_substitute(self):
+    from Big_Interval import BigInterval, Knuth10
+    from NatExpr import to_BigInterval
+
+    # 1. Same-base symbolic exponent difference: 2^(E + 5) - 2^E where E = 2^100
+    #    Naive interval subtraction loses precision (both terms overlap at the same tower),
+    #    so _tighten_sub_lower proves lower bound >= (2^(E+5)) / 2 > 0.
+    big_e = exp_int(2, 100)
+    expr_same = exp_int(2, big_e + 5) - exp_int(2, big_e)
+    bi_same = to_BigInterval(expr_same)
+    self.assertGreater(bi_same.lower, Knuth10(0))
+    self.assertLessEqual(bi_same.lower, bi_same.upper)
+
+    # 2. Same-base with huge ExpInt exponent difference: 2^(E + 2^50) - 2^E
+    expr_huge_diff = exp_int(2, big_e + exp_int(2, 50)) - exp_int(2, big_e)
+    bi_huge_diff = to_BigInterval(expr_huge_diff)
+    self.assertGreater(bi_huge_diff.lower, Knuth10(0))
+
+    # 3. Same-base where diff is too small for 2*M*d_j <= a* * b^diff (e.g. 2^(E+1) - 3*2^E < 0)
+    #    _tighten_sub_lower must return None (soundness: must not falsely prove positive lower bound).
+    p_term = Exp_Int.ExpTerm(2, 1, big_e + 1)
+    n_term = Exp_Int.ExpTerm(2, -3, big_e)
+    e_bad = Exp_Int.ExpInt([p_term, n_term], 0, 1)
+    p_bi = BigInterval(2) ** to_BigInterval(big_e + 1)
+    n_bi = BigInterval(3) * (BigInterval(2) ** to_BigInterval(big_e))
+    self.assertIsNone(e_bad._tighten_sub_lower([(p_term, p_bi)], [(n_term, n_bi)]))
+
+    # 4. Different base negative term that overlaps -> returns None
+    n_diff_base = Exp_Int.ExpTerm(3, -1, big_e)
+    self.assertIsNone(e_bad._tighten_sub_lower([(p_term, p_bi)], [(n_diff_base, p_bi)]))
+
+    # 5. Multiple negative terms where one is dominated via fast BigInterval check
+    small_neg = Exp_Int.ExpTerm(2, -1, 10)
+    small_bi = BigInterval(1024)
+    tight = e_bad._tighten_sub_lower([(p_term, p_bi)], [(small_neg, small_bi)])
+    self.assertIsNotNone(tight)
+    self.assertGreater(tight, Knuth10(0))
+
+    # 6. ExpTerm.substitute directly
+    x = Variable()
+    xe = VariableToExpression(x)
+    t_sym = Exp_Int.ExpTerm(2, 3, xe + 1)
+    sub_val = t_sym.substitute({x: 4})
+    self.assertEqual(Exp_Int.try_eval(sub_val), 3 * (2**5))
+
 
 if __name__ == "__main__":
   unittest.main()

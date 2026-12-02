@@ -374,6 +374,120 @@ class TestIteratedMath(unittest.TestCase):
     outer = Iterated_Expression(cur, self.x, 4, inner_reps)
     self.assertEqual(outer % 6, expected_mod6[0])
 
+  def test_mod_edge_cases_and_helpers(self):
+    from fractions import Fraction
+    from Algebraic_Expression import Expression, Term, Var_Power
+    import Iterated_Expression as IE_mod
+
+    self._enable_mod_iterated()
+
+    # m <= 1, constant expressions, bare Variable
+    self.assertEqual(IE_mod._req_mod(self.expr_x, self.x, 1), 1)
+    self.assertEqual(IE_mod._req_mod(5, self.x, 7), 1)
+    self.assertEqual(IE_mod._req_mod(self.x, self.x, 7), 7)
+    self.assertTrue(IE_mod._exponents_above_tail(self.expr_x, self.x, 1, 0))
+    self.assertTrue(IE_mod._exponents_above_tail(5, self.x, 7, 0))
+    self.assertTrue(IE_mod._exponents_above_tail(self.x, self.x, 7, 0))
+    self.assertEqual(IE_mod._eval_mod(self.expr_x, self.x, 5, 1), 0)
+    self.assertEqual(IE_mod._eval_mod(5, self.x, 3, 4), 1)
+    self.assertEqual(IE_mod._eval_mod(self.x, self.x, 10, 7), 3)
+
+    # Fractional Expression: (3/2)*x + 1/2 (integer for odd x)
+    frac_expr = Expression([Term((Var_Power(self.x, 1),), Fraction(3, 2))], Fraction(1, 2))
+    self.assertEqual(IE_mod._req_mod(frac_expr, self.x, 4), 8)
+    self.assertTrue(IE_mod._exponents_above_tail(frac_expr, self.x, 4, 1))
+    self.assertEqual(IE_mod._eval_mod(frac_expr, self.x, 3, 4), (3 * 3 + 1) // 2 % 4)
+    # Even x makes (3x+1)/2 non-integer -> raises IteratedExprGaveUp
+    with self.assertRaises(IE_mod.IteratedExprGaveUp):
+      IE_mod._eval_mod(frac_expr, self.x, 2, 4)
+
+    # ExpInt with gcd(m_num, coef) == m_num (m_term == 1 skip) and a constant ExpTerm
+    e_with_const = 3 * exp_int(2, self.expr_x) + exp_int(5, 3)
+    self.assertEqual(IE_mod._req_mod(e_with_const, self.x, 3), 1)
+    self.assertTrue(IE_mod._exponents_above_tail(e_with_const, self.x, 3, 0))
+    self.assertEqual(IE_mod._eval_mod(e_with_const, self.x, 2, 3), (5**3) % 3)
+
+    # Non-integer ExpInt in _eval_mod raises IteratedExprGaveUp
+    non_int_exp = (exp_int(2, self.expr_x) + 1) / 2
+    with self.assertRaises(IE_mod.IteratedExprGaveUp):
+      IE_mod._eval_mod(non_int_exp, self.x, 3, 4)
+
+    # Unsupported expression type in _req_mod / _exponents_above_tail / _eval_mod
+    it_step = Iterated_Expression(exp_int(2, self.expr_x), self.x, 1, self.expr_x)
+    with self.assertRaises(IE_mod.IteratedExprGaveUp):
+      IE_mod._req_mod(it_step, self.x, 5)
+    self.assertFalse(IE_mod._exponents_above_tail(it_step, self.x, 5, 0))
+    with self.assertRaises(IE_mod.IteratedExprGaveUp):
+      IE_mod._eval_mod(it_step, self.x, 2, 5)
+
+    # Warmup cycle detection: x -> 2^x mod 8 with start=0 hits 0 -> 1 -> 2 -> 4 -> 16 (above tail)
+    # whereas f(x) = 2^x - x + 1? Use x -> 1 (fixed point below tail k0=3 for mod 8)
+    # Better: f(x) = 2^(x) where start=0, n=0 and n=1 fast paths
+    f2 = exp_int(2, self.expr_x)
+    self.assertEqual(Iterated_Expression(f2, self.x, 3, 0) % 5, 3)
+    self.assertEqual(Iterated_Expression(f2, self.x, 3, 1) % 5, (2**3) % 5)
+
+    # Warmup cycle with fixed point below Carmichael tail: 2^(x-1) at start=1 -> 1 -> 1 ...
+    # (for mod 8, k0=3, min_val at x_lb=1 is 0 < 3, so warmup detects fixed point 1)
+    f_fix = exp_int(2, self.expr_x - 1)
+    self.assertEqual(Iterated_Expression(f_fix, self.x, 1, 10) % 8, 1)
+
+    # divmod: other == 1 succeeds, other != 1 raises IteratedExprGaveUp
+    it_basic = Iterated_Expression(f2, self.x, 2, 5)
+    self.assertEqual(divmod(it_basic, 1), (it_basic, 0))
+    with self.assertRaises(IE_mod.IteratedExprGaveUp):
+      divmod(it_basic, 2)
+
+  def test_tower_bounds_and_mul_upper(self):
+    from Big_Interval import BigInterval, Knuth10
+    import Iterated_Expression as IE_mod
+    from NatExpr import to_BigInterval
+
+    # Direct tests of _mul_upper branches
+    c_only = (0, BigInterval(0), BigInterval(5))
+    lin = (0, BigInterval(2), BigInterval(3))
+    h1 = (1, BigInterval(2), BigInterval(3))
+    h2 = (2, BigInterval(2), BigInterval(3))
+    self.assertEqual(IE_mod._mul_upper(c_only, lin, 1)[0], 0)
+    self.assertEqual(IE_mod._mul_upper(lin, c_only, 1)[0], 0)
+    self.assertEqual(IE_mod._mul_upper(lin, lin, 1)[0], 1)
+    self.assertEqual(IE_mod._mul_upper(h1, h1, 1)[0], 1)
+    self.assertEqual(IE_mod._mul_upper(h2, h2, 1)[0], 2)
+
+    # Soundness of to_BigInterval on diverse Iterated_Expressions:
+    # 1. Polynomial step x -> x^2 + 1
+    poly_step = self.expr_x * self.expr_x + 1
+    it_poly = Iterated_Expression(poly_step, self.x, 2, 4)
+    # 2 -> 5 -> 26 -> 677 -> 458330
+    bi_poly = to_BigInterval(it_poly)
+    self.assertLessEqual(bi_poly.lower, Knuth10(458330))
+    self.assertGreaterEqual(bi_poly.upper, Knuth10(458330))
+
+    # 2. ExpInt step with negative constant: x -> 2^x - 1
+    sub_exp = exp_int(2, self.expr_x) - 1
+    it_sub = Iterated_Expression(sub_exp, self.x, 3, 3)
+    # 3 -> 7 -> 127 -> 2^127 - 1
+    exact_sub = (1 << 127) - 1
+    bi_sub = to_BigInterval(it_sub)
+    self.assertLessEqual(bi_sub.lower, Knuth10.lower_bound_from_int(exact_sub))
+    self.assertGreaterEqual(bi_sub.upper, Knuth10.upper_bound_from_int(exact_sub))
+
+    # 3. Double-exponential step: x -> 2^(2^x)
+    dbl_exp = exp_int(2, exp_int(2, self.expr_x))
+    it_dbl = Iterated_Expression(dbl_exp, self.x, 1, 2)
+    # 1 -> 4 -> 2^16 = 65536
+    bi_dbl = to_BigInterval(it_dbl)
+    self.assertLessEqual(bi_dbl.lower, Knuth10(65536))
+    self.assertGreaterEqual(bi_dbl.upper, Knuth10(65536))
+
+    # 4. Iterated_Math.it_expr property (empty, single-term, and multi-term)
+    im0 = Iterated_Math([], const=5)
+    self.assertIsNone(im0.it_expr)
+    im1 = Iterated_Math(it_sub, const=0, coef=1)
+    self.assertEqual(im1.it_expr, it_sub)
+    im2 = im1 + Iterated_Math(it_dbl, const=0, coef=1)
+    self.assertIn(im2.it_expr, (it_sub, it_dbl))
+
 
 if __name__ == "__main__":
   unittest.main()

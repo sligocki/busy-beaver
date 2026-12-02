@@ -2068,6 +2068,130 @@ class ProofSystemTest(unittest.TestCase):
     depths = sorted(r.depth for r in sim.prover.rules.values())
     self.assertEqual(depths, list(range(1, sim.prover.num_rules + 1)))
 
+  def test_permutation_rule_composition_edge_cases(self):
+    import Exp_Int
+
+    def make_tape(left_vals, right_vals):
+      t = Tape.Chain_Tape()
+      t.init(0, Turing_Machine.RIGHT, self.options)
+      t.tape[0] = [Tape.Repeated_Symbol(0, InfNat())] + [
+        Tape.Repeated_Symbol(i + 1, v) for i, v in enumerate(left_vals)
+      ]
+      t.tape[1] = [Tape.Repeated_Symbol(0, InfNat())] + [
+        Tape.Repeated_Symbol(i + 1, v) for i, v in enumerate(right_vals)
+      ]
+      return t
+
+    x, y = Algebraic_Expression.Variable(), Algebraic_Expression.Variable()
+    xe, ye = Algebraic_Expression.VariableToExpression(x), Algebraic_Expression.VariableToExpression(y)
+
+    # 1. Identity permutation returns None
+    self.assertIsNone(
+      Proof_System._try_compose_permutation_rule(
+        [None, x, None, y], [InfNat(), 1, InfNat(), 1], make_tape([xe + 1], [ye + 1])
+      )
+    )
+    # 2. Constant slot mismatch returns None
+    self.assertIsNone(
+      Proof_System._try_compose_permutation_rule(
+        [None, None, x, None, y], [InfNat(), 2, 1, InfNat(), 1], make_tape([3, ye + 1], [xe + 1])
+      )
+    )
+    # 3. Linear swap with min-bumping: (x, y) -> (y - 2, x + 1) with mins (3, 5)
+    #    Step 1 needs y - 2 >= 3 (y >= 5, ok) and x + 1 >= 5 (x >= 4, bumps x min from 3 to 4!).
+    res = Proof_System._try_compose_permutation_rule(
+      [None, x, None, y], [InfNat(), 3, InfNat(), 5], make_tape([ye - 2], [xe + 1])
+    )
+    self.assertIsNotNone(res)
+    comp_min, _, order = res
+    self.assertEqual(order, 2)
+    self.assertEqual(comp_min[1], 4)
+    self.assertEqual(comp_min[3], 5)
+
+    # 4. Non-linear (ExpInt) swap with min-bumping: (x, y) -> (2^y, x + 1) with mins (10, 1)
+    #    Step 1 needs 2^y >= 10 -> bumps y min from 1 to 4 (2^4 = 16 >= 10).
+    res_exp = Proof_System._try_compose_permutation_rule(
+      [None, x, None, y], [InfNat(), 10, InfNat(), 1], make_tape([Exp_Int.exp_int(2, ye)], [xe + 1])
+    )
+    self.assertIsNotNone(res_exp)
+    exp_min, _, exp_order = res_exp
+    self.assertEqual(exp_order, 2)
+    self.assertEqual(exp_min[3], 4)
+
+    # 5. Non-increasing non-linear swap returns None
+    self.assertIsNone(
+      Proof_System._try_compose_permutation_rule(
+        [None, x, None, y], [InfNat(), 1, InfNat(), 1], make_tape([Exp_Int.exp_int(2, ye)], [-xe + 10])
+      )
+    )
+
+  def test_prepare_tape_zero_min_slots_and_nums_equal(self):
+    import Exp_Int
+
+    # 1. _prepare_tape_for_rule inserting an omitted 0-min block (both full-tape and limited)
+    state_A = Turing_Machine.Simple_Machine_State(0)
+    a_expr = Algebraic_Expression.Expression_from_string("(a+0)")
+    b_expr = Algebraic_Expression.Expression_from_string("(b+1)")
+
+    init_tape = Tape.Chain_Tape()
+    init_tape.init(0, Turing_Machine.RIGHT, self.options)
+    init_tape.tape[0] = [Tape.Repeated_Symbol(0, InfNat()), Tape.Repeated_Symbol(1, a_expr)]
+    init_tape.tape[1] = [Tape.Repeated_Symbol(0, InfNat()), Tape.Repeated_Symbol(2, b_expr)]
+    diff_tape = Tape.Chain_Tape()
+    diff_tape.init(0, Turing_Machine.RIGHT, self.options)
+    diff_tape.tape[0] = [Tape.Repeated_Symbol(0, 0), Tape.Repeated_Symbol(1, 1)]
+    diff_tape.tape[1] = [Tape.Repeated_Symbol(0, 0), Tape.Repeated_Symbol(2, -1)]
+
+    full_rule = Proof_System.Diff_Rule(init_tape, diff_tape, state_A, None, 1, 0, depth=1, states_last_seen={})
+    # Tape missing the 0-min 1^0 block on the left:
+    short_tape = Tape.Chain_Tape()
+    short_tape.init(0, Turing_Machine.RIGHT, self.options)
+    short_tape.tape[0] = [Tape.Repeated_Symbol(0, InfNat())]
+    short_tape.tape[1] = [Tape.Repeated_Symbol(0, InfNat()), Tape.Repeated_Symbol(2, 5)]
+    prep, _, _, _, _ = Proof_System._prepare_tape_for_rule(full_rule, short_tape)
+    self.assertEqual([(b.symbol, b.num) for b in prep.tape[0]], [(0, InfNat()), (1, 0)])
+
+    # Limited rule with left_dist=1 (expects [1^(a>=0)]) applied to tape missing 1^0:
+    lim_init = Tape.Chain_Tape()
+    lim_init.init(0, Turing_Machine.RIGHT, self.options)
+    lim_init.tape[0] = [Tape.Repeated_Symbol(1, a_expr)]
+    lim_init.tape[1] = [Tape.Repeated_Symbol(2, b_expr)]
+    lim_diff = Tape.Chain_Tape()
+    lim_diff.init(0, Turing_Machine.RIGHT, self.options)
+    lim_diff.tape[0] = [Tape.Repeated_Symbol(1, 1)]
+    lim_diff.tape[1] = [Tape.Repeated_Symbol(2, -1)]
+    lim_rule = Proof_System.Diff_Rule(
+      lim_init, lim_diff, state_A, None, 1, 0, depth=1, states_last_seen={}, left_dist=1, right_dist=1
+    )
+    prep_lim, save_l, _, eff_l, _ = Proof_System._prepare_tape_for_rule(lim_rule, short_tape)
+    self.assertEqual(eff_l, 0)
+    self.assertEqual([(b.symbol, b.num) for b in save_l], [(0, InfNat())])
+    self.assertEqual([(b.symbol, b.num) for b in prep_lim.tape[0]], [(1, 0)])
+
+    # 2. _nums_equal edge cases: InfNat, Algebraic_Expression, ExpInt, large tower approx
+    self.assertTrue(Proof_System._nums_equal(InfNat(), InfNat()))
+    self.assertFalse(Proof_System._nums_equal(InfNat(), 5))
+    x = Algebraic_Expression.Variable()
+    xe = Algebraic_Expression.VariableToExpression(x)
+    self.assertTrue(Proof_System._nums_equal(2 * xe + 3, 2 * xe + 3))
+    self.assertFalse(Proof_System._nums_equal(2 * xe + 3, 2 * xe + 4))
+    e1 = Exp_Int.exp_int(2, xe + 1)
+    e2 = Exp_Int.exp_int(2, xe + 1)
+    self.assertTrue(Proof_System._nums_equal(e1, e2))
+    self.assertFalse(Proof_System._nums_equal(e1, Exp_Int.exp_int(2, xe + 2)))
+    # Large tower (uparrow >= 2) float-tolerance equality
+    t1 = Exp_Int.exp_int(2, Exp_Int.exp_int(2, Exp_Int.exp_int(2, 100)))
+    t2 = Exp_Int.exp_int(2, Exp_Int.exp_int(2, Exp_Int.exp_int(2, 100)))
+    self.assertTrue(Proof_System._nums_equal(t1, t2))
+
+    # 3. series_sum with k^2, k^3, and unsupported k^4
+    k = Algebraic_Expression.Variable()
+    ke = Algebraic_Expression.VariableToExpression(k)
+    self.assertEqual(Proof_System.series_sum(ke**2, k, 5), sum(i**2 for i in range(5)))
+    self.assertEqual(Proof_System.series_sum(ke**3, k, 5), sum(i**3 for i in range(5)))
+    with self.assertRaises(NotImplementedError):
+      Proof_System.series_sum(ke**4, k, 5)
+
 
 class TestProverLevelOptions(unittest.TestCase):
   def _parse(self, args, default_prover_level=Proof_System.DEFAULT_PROVER_LEVEL):
