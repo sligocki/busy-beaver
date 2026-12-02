@@ -335,7 +335,6 @@ def discover_truth_record(
     "decision_reason": chosen_res["reason"] if sim_decidable else None,
     "decision_loops": chosen_res["total_loops"] if sim_decidable else None,
     "decision_tape_compressed": chosen_res.get("max_tape_compressed") if sim_decidable else None,
-    "decision_time_us": chosen_res["sim_time_us"] if sim_decidable else None,
     "max_rule_level": chosen_res.get("max_rule_level", 0),
     "expected_score_exact": expected_score_exact,
     "expected_score_bi": expected_score_bi,
@@ -346,10 +345,8 @@ def compute_suite_budget(truth_rec: dict[str, Any], suite_name: str) -> tuple[in
   """Determine practical (max_loops, tape_limit) for a TM in `fast` or `full`."""
   is_full = suite_name == "full"
   max_decidable_loops = 750_000 if is_full else 225_000
-  max_decidable_time_us = 5_000_000 if is_full else 2_500_000
 
   dec_loops = truth_rec.get("decision_loops")
-  dec_time_us = truth_rec.get("decision_time_us")
   dec_tape = truth_rec.get("decision_tape_compressed")
   source = truth_rec.get("source", "")
   max_lvl = int(truth_rec.get("max_rule_level", 0))
@@ -357,9 +354,7 @@ def compute_suite_budget(truth_rec: dict[str, Any], suite_name: str) -> tuple[in
   default_tape = 100 if (source == "green" or max_lvl >= 3) else 50
 
   if truth_rec.get("sim_decidable") and dec_loops is not None:
-    within_loops = int(dec_loops) <= max_decidable_loops
-    within_time = dec_time_us is None or int(dec_time_us) <= max_decidable_time_us
-    if within_loops and within_time:
+    if int(dec_loops) <= max_decidable_loops:
       budget_loops = max(10_000, int(int(dec_loops) * 1.15) + 500)
       tape_lim = max(default_tape, 250 if int(dec_loops) > 100_000 else default_tape)
       if dec_tape is not None:
@@ -1043,7 +1038,6 @@ def refresh_truth(
       rec["decision_reason"] = res["reason"]
       rec["decision_loops"] = res["total_loops"]
       rec["decision_tape_compressed"] = res.get("max_tape_compressed")
-      rec["decision_time_us"] = res["sim_time_us"]
       rec["max_rule_level"] = res.get("max_rule_level", 0)
       if status == "halt":
         new_exact = res["halt_score"].get("exact")
@@ -1059,8 +1053,8 @@ def refresh_truth(
         rec["decision_reason"] = None
         rec["decision_loops"] = None
         rec["decision_tape_compressed"] = None
-        rec["decision_time_us"] = None
       rec["max_rule_level"] = max(int(rec.get("max_rule_level", 0)), int(res.get("max_rule_level", 0)))
+    rec.pop("decision_time_us", None)
 
     truth_by_tm[tm_str] = rec
 

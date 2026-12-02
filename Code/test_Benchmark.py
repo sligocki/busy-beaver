@@ -14,7 +14,6 @@ from Benchmark import (
   PRESET_GROUPS,
   BenchConfig,
   compare_runs,
-  encode_knuth10_interval,
   evaluate_verdict,
   format_cli_summary,
   load_dataset,
@@ -23,6 +22,7 @@ from Benchmark import (
   run_benchmark_config,
   run_single_tm,
 )
+from Benchmark_Worker import encode_knuth10_interval
 from Benchmark_Dataset import (
   CandidateTM,
   add_truth_command,
@@ -792,7 +792,6 @@ class BenchmarkTest(unittest.TestCase):
           "decision_reason": None,
           "decision_loops": None,
           "decision_tape_compressed": None,
-          "decision_time_us": None,
           "max_rule_level": 0,
           "expected_score_exact": None,
           "expected_score_bi": None,
@@ -810,7 +809,6 @@ class BenchmarkTest(unittest.TestCase):
           "decision_reason": "HALT",
           "decision_loops": 999,
           "decision_tape_compressed": 10,
-          "decision_time_us": 999_999,
           "max_rule_level": 0,
           "expected_score_exact": 5,
           "expected_score_bi": [[5], [5]],
@@ -828,7 +826,6 @@ class BenchmarkTest(unittest.TestCase):
           "decision_reason": None,
           "decision_loops": None,
           "decision_tape_compressed": None,
-          "decision_time_us": None,
           "max_rule_level": 0,
           "expected_score_exact": None,
           "expected_score_bi": None,
