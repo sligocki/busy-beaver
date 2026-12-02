@@ -376,30 +376,50 @@ class TestBigInterval(unittest.TestCase):
     tl = _tower_lower(e, x, 2, BigInterval(100))
     self.assertEqual(tl[0], 0)
 
-  def test_is_wide(self):
-    # Exact and tight intervals are not wide
-    self.assertFalse(BigInterval(42).is_wide())
-    self.assertFalse(BigInterval(Knuth10(33), Knuth10(34)).is_wide())
-    self.assertFalse(BigInterval(Knuth10(0), Knuth10(1)).is_wide())
-    self.assertFalse(BigInterval(Knuth10(3010, 1), Knuth10(3012, 1)).is_wide())
-    self.assertFalse(BigInterval(Knuth10(2161856886993798, 0, 0, 1), Knuth10(3242785330490752, 0, 0, 1)).is_wide())
+  def test_interval_width_levels(self):
+    from Big_Interval import IntervalWidth
 
-    # Grid rollovers are not wide
-    self.assertFalse(BigInterval(Knuth10(Knuth10.MAX_A0 - 1), Knuth10(Knuth10.C, 1)).is_wide())
-    self.assertFalse(BigInterval(Knuth10(5 * 10 ** (Knuth10.C - 1), 1), Knuth10(Knuth10.C, 2)).is_wide())
-    self.assertFalse(BigInterval(Knuth10(10 ** (Knuth10.C - 1), Knuth10.MAX_A), Knuth10(Knuth10.C, 0, 1)).is_wide())
+    # NARROW: exact and tight intervals
+    narrow_cases = [
+      BigInterval(42),
+      BigInterval(Knuth10(33), Knuth10(34)),
+      BigInterval(Knuth10(0), Knuth10(1)),
+      BigInterval(Knuth10(3010, 1), Knuth10(3012, 1)),
+      BigInterval(Knuth10(2161856886993798, 0, 0, 1), Knuth10(3242785330490752, 0, 0, 1)),
+      # Grid rollovers are NARROW
+      BigInterval(Knuth10(Knuth10.MAX_A0 - 1), Knuth10(Knuth10.C, 1)),
+      BigInterval(Knuth10(5 * 10 ** (Knuth10.C - 1), 1), Knuth10(Knuth10.C, 2)),
+      BigInterval(Knuth10(10 ** (Knuth10.C - 1), Knuth10.MAX_A), Knuth10(Knuth10.C, 0, 1)),
+    ]
+    for bi in narrow_cases:
+      with self.subTest(bi=bi, expected="NARROW"):
+        self.assertEqual(bi.width(), IntervalWidth.NARROW)
+        self.assertFalse(bi.is_wide())
 
-    # Zero lower bound with large upper bound is wide
-    self.assertTrue(BigInterval(Knuth10(0), Knuth10(100)).is_wide())
-    self.assertTrue(BigInterval(Knuth10(0), Knuth10(442057658763040, 7)).is_wide())
+    # MEDIUM: top G_k level and iteration count match, but lower levels differ too much
+    medium_cases = [
+      BigInterval(Knuth10(0), Knuth10(100)),
+      BigInterval(Knuth10(10), Knuth10(101)),
+      BigInterval(Knuth10(1000, 1), Knuth10(10001, 1)),
+      BigInterval(Knuth10(1000, 2, 1), Knuth10(50000, 2, 1)),
+      BigInterval(Knuth10(1000, 2, 1), Knuth10(1000, 3, 1)),
+    ]
+    for bi in medium_cases:
+      with self.subTest(bi=bi, expected="MEDIUM"):
+        self.assertEqual(bi.width(), IntervalWidth.MEDIUM)
+        self.assertFalse(bi.is_wide())
 
-    # Different arrow levels / tower heights are wide
-    self.assertTrue(BigInterval(Knuth10(1000, 1), Knuth10(1000, 2)).is_wide())
-    self.assertTrue(BigInterval(Knuth10(2161856886993690, 0, 1, 7), Knuth10(2161856886993945, 0, 1, 0, 1)).is_wide())
-
-    # Large gap in a0 (> 10x) is wide
-    self.assertTrue(BigInterval(Knuth10(1000, 1), Knuth10(10001, 1)).is_wide())
-    self.assertTrue(BigInterval(Knuth10(10), Knuth10(101)).is_wide())
+    # WIDE: top G_k level or its iteration count don't match
+    wide_cases = [
+      BigInterval(Knuth10(0), Knuth10(442057658763040, 7)),
+      BigInterval(Knuth10(1000, 1), Knuth10(1000, 2)),
+      BigInterval(Knuth10(1000, 2, 1), Knuth10(1000, 2, 2)),
+      BigInterval(Knuth10(2161856886993690, 0, 1, 7), Knuth10(2161856886993945, 0, 1, 0, 1)),
+    ]
+    for bi in wide_cases:
+      with self.subTest(bi=bi, expected="WIDE"):
+        self.assertEqual(bi.width(), IntervalWidth.WIDE)
+        self.assertTrue(bi.is_wide())
 
   def test_exp_int_overlapping_exponent_subtraction_tightening(self):
     # Two terms whose exponents have identical BigIntervals at height 2,

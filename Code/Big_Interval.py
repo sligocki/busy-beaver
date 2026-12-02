@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import IntEnum
 import math
 import sys
 
@@ -11,6 +12,14 @@ sys.set_int_max_str_digits(0)
 # Raised if you try to compare two BigIntervals which overlap
 class NotComparable(Exception):
   pass
+
+
+class IntervalWidth(IntEnum):
+  """Three-level classification of a BigInterval's tightness."""
+
+  NARROW = 0  # Matches closely (upper <= lower with a0 scaled by a0_factor)
+  MEDIUM = 1  # Top G_k level and iteration count match, but lower levels differ by > a0_factor
+  WIDE = 2  # Top G_k level or its iteration count don't match
 
 
 _SUPERSCRIPT_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
@@ -301,25 +310,39 @@ class BigInterval:
   def approx_str(self):
     return f"[{self.lower.approx_str(is_lower=True)}, {self.upper.approx_str(is_lower=False)}]"
 
-  def is_wide(self, a0_factor: int = 10) -> bool:
-    """Return True if this interval is too wide to pin down the magnitude.
+  def width(self, a0_factor: int = 10) -> IntervalWidth:
+    """Classify the width of this interval as NARROW, MEDIUM, or WIDE.
 
-    An interval [lower, upper] is considered wide if `upper` exceeds `lower`
-    with its innermost parameter `a0` scaled by `a0_factor` (handling Knuth10
-    grid rollovers cleanly, and treating `lower == 0` with `upper > a0_factor`
-    as wide).
+    - NARROW: `upper` does not exceed `lower` with its innermost parameter `a0`
+      scaled by `a0_factor` (handling Knuth10 grid rollovers cleanly).
+    - MEDIUM: Not NARROW, but the top G_k level and its iteration count match
+      (`len(lower.args) == len(upper.args)` and, for `len > 1`,
+      `lower.args[-1] == upper.args[-1]`).
+    - WIDE: Top G_k level or its iteration count do not match.
     """
     if self.lower == self.upper:
-      return False
+      return IntervalWidth.NARROW
     a0 = self.lower.args[0]
     if a0 == 0 and len(self.lower.args) == 1:
-      return self.upper > Knuth10(a0_factor)
+      if self.upper <= Knuth10(a0_factor):
+        return IntervalWidth.NARROW
+      return IntervalWidth.MEDIUM if len(self.upper.args) == 1 else IntervalWidth.WIDE
     scaled_a0 = max(a0 + 1, a0 * a0_factor)
     if scaled_a0 < Knuth10.MAX_A0:
       limit = Knuth10(scaled_a0, *self.lower.args[1:])
     else:
       limit = Knuth10(Knuth10.MAX_A0 - 1, *self.lower.args[1:]).safe_upper_bound()
-    return self.upper > limit
+    if self.upper <= limit:
+      return IntervalWidth.NARROW
+    if len(self.lower.args) == len(self.upper.args) and (
+      len(self.lower.args) == 1 or self.lower.args[-1] == self.upper.args[-1]
+    ):
+      return IntervalWidth.MEDIUM
+    return IntervalWidth.WIDE
+
+  def is_wide(self, a0_factor: int = 10) -> bool:
+    """Return True if this interval is WIDE (top G_k level functions don't match)."""
+    return self.width(a0_factor=a0_factor) == IntervalWidth.WIDE
 
   def __add__(self, other):
     if not isinstance(other, BigInterval):
