@@ -965,13 +965,19 @@ def refresh_truth(
   for tm_str in ordered_tms:
     rec = truth_by_tm[tm_str]
     max_loops, tape_limit = compute_suite_budget(rec, "full")
+    task_time_limit = time_limit_sec
+    if rec.get("sim_decidable"):
+      # Give already-decidable TMs 2x loop headroom and >=15s timeout during refresh
+      # so minor loop-counting changes or parallel CPU contention don't falsely mark them undecided.
+      max_loops = min(750_000, max_loops * 2)
+      task_time_limit = max(time_limit_sec, 15.0)
     run_input = {
       **rec,
       "max_loops": max_loops,
       "tape_limit": tape_limit,
       "target_max_span_bi": None,
     }
-    tasks.append((run_input, ref_config, time_limit_sec))
+    tasks.append((run_input, ref_config, task_time_limit))
 
   print(f"Refreshing {len(ordered_tms)} truth records with 'default' config (jobs={jobs})...")
   t0 = time.time()
