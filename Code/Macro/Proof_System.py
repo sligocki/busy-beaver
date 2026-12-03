@@ -1871,61 +1871,55 @@ class Proof_System:
           if delta_value[x] < 0:
             if delta_value[x] != -1:
               large_delta = True
+            if not is_const(init_value[x]) and delta_value[x] != -1:
+              if self.verbose:
+                self.print_this("++ Collatz diff ++")
+                self.print_this("From: num_reps = (%r // %r)  + 1" % (init_value[x], -delta_value[x]))
+                self.print_this("")
+              return False, None
+            this_reps, this_final = Rule_Func.Subtract_Func(
+              var=x,
+              min=init_block.num.const,
+              const=-delta_value[x],
+            ).max_reps(new_block.num)
             if num_reps is None:
-              if not is_const(init_value[x]) and delta_value[x] != -1:
-                if self.verbose:
-                  self.print_this("++ Collatz diff ++")
-                  self.print_this("From: num_reps = (%r // %r)  + 1" % (init_value[x], -delta_value[x]))
-                  self.print_this("")
-                return False, None
-              else:
-                # First one is safe.
-                # For example, if we have a rule:
-                #   Initial: 0^Inf 2^(d + 1) (0) B> 2^(f + 2) 0^Inf
-                #   Diff:    0^Inf 2^1 (0) B> 2^-1 0^Inf
-                # then:
-                #   0^Inf 2^3  (0)B> 2^(s + 11) 0^Inf
-                # goes to:
-                #   0^Inf 2^(s + 12)  (0)B> 2^2 0^Inf
-                this_reps, this_final = Rule_Func.Subtract_Func(
-                  var=x,
-                  min=init_block.num.const,
-                  const=-delta_value[x],
-                ).max_reps(new_block.num)
+              num_reps = this_reps
+              limit_dir = dir
+              limit_index = i
+              limit_final = this_final
+            elif is_const(this_reps) and is_const(num_reps):
+              if this_reps < num_reps:
                 num_reps = this_reps
                 limit_dir = dir
                 limit_index = i
                 limit_final = this_final
+            elif _try_always_ge(this_reps, num_reps):
+              # Existing num_reps is provably <= this_reps; keep existing limiting block.
+              pass
+            elif _try_always_ge(num_reps, this_reps):
+              # this_reps is provably <= existing num_reps; switch to this limiting block.
+              num_reps = this_reps
+              limit_dir = dir
+              limit_index = i
+              limit_final = this_final
             else:
-              if is_const(init_value[x]) and is_const(num_reps):
-                this_reps, this_final = Rule_Func.Subtract_Func(
-                  var=x,
-                  min=init_block.num.const,
-                  const=-delta_value[x],
-                ).max_reps(new_block.num)
-                if this_reps < num_reps:
-                  num_reps = this_reps
-                  limit_dir = dir
-                  limit_index = i
-                  limit_final = this_final
-              else:
-                # Example Rule:
-                #   Initial: 0^Inf 2^a+1 0^1 1^b+3 B> 0^1 1^c+1 0^Inf
-                #   Diff:    0^Inf 2^-1  0^0 1^+2  B> 0^0 1^-1  0^Inf
-                # Applied to tape:
-                #   0^Inf 2^d+5 0^1 1^3 B> 0^1 1^e+3 0^Inf
-                # We should apply the rule either d+4 or e+2 times depending
-                # on which is smaller. Too complicated, we fail.
-                if self.verbose:
-                  self.print_this("++ Multiple negative diffs for expressions ++")
-                  self.print_this("Config block:", new_block)
-                  self.print_this("Rule initial block:", init_block)
-                  self.print_this("Rule diff block:", diff_block)
-                  self.print_this("Config tape:", new_tape)
-                  self.print_this("Initial tape:", rule.initial_tape)
-                  self.print_this("Rule diff tape:", rule.diff_tape)
-                  self.print_this("")
-                return False, None
+              # Example Rule:
+              #   Initial: 0^Inf 2^a+1 0^1 1^b+3 B> 0^1 1^c+1 0^Inf
+              #   Diff:    0^Inf 2^-1  0^0 1^+2  B> 0^0 1^-1  0^Inf
+              # Applied to tape:
+              #   0^Inf 2^d+5 0^1 1^3 B> 0^1 1^e+3 0^Inf
+              # We should apply the rule either d+4 or e+2 times depending
+              # on which is smaller. Too complicated, we fail.
+              if self.verbose:
+                self.print_this("++ Multiple negative diffs for expressions ++")
+                self.print_this("Config block:", new_block)
+                self.print_this("Rule initial block:", init_block)
+                self.print_this("Rule diff block:", diff_block)
+                self.print_this("Config tape:", new_tape)
+                self.print_this("Initial tape:", rule.initial_tape)
+                self.print_this("Rule diff tape:", rule.diff_tape)
+                self.print_this("")
+              return False, None
         elif getattr(init_block.num, "is_inf", False):
           if not getattr(new_block.num, "is_inf", False):
             return False, CONST_MISMATCH
@@ -1990,18 +1984,24 @@ class Proof_System:
               in_var = next(iter(in_vars))
               req_min = init_block.num.const
               is_lim = dir == limit_dir and i == limit_index
-              # WARNING: Checking only the input block assumes any decreasing AE block is the
-              # limiting block (multiple decreasing exponents are only allowed for constants).
-              # If multi-decreasing rules are ever allowed with AEs, non-limiting decreasing
-              # blocks must also be checked at the start of their last iteration
-              # (ae.min_val(output) - diff - req_min).
-              self.last_rule_var_info[in_var] = (
-                _ae_min_for_var(
-                  return_block.num, in_var, delta=-req_min + (0 if (is_lim or self.zero_exponents_end) else 1)
-                ),
-                is_lim,
-                req_min,
+              check_expr = return_block.num
+              if not is_lim and is_const(diff_block.num) and diff_block.num < 0:
+                # Non-limiting decreasing block must stay >= req_min at the start of its last iteration.
+                last_start = return_block.num + (num_reps - 1) * diff_block.num
+                if isinstance(last_start, Algebraic_Expression):
+                  check_expr = last_start
+              req_cur_min = _ae_min_for_var(
+                check_expr, in_var, delta=-req_min + (0 if (is_lim or self.zero_exponents_end) else 1)
               )
+              if in_var in self.last_rule_var_info:
+                prev_min, prev_lim, prev_req = self.last_rule_var_info[in_var]
+                self.last_rule_var_info[in_var] = (
+                  min(prev_min, req_cur_min),
+                  prev_lim or is_lim,
+                  max(prev_req, req_min),
+                )
+              else:
+                self.last_rule_var_info[in_var] = (req_cur_min, is_lim, req_min)
           if dir == limit_dir and i == limit_index:
             return_block.num = limit_final
           else:
@@ -2091,6 +2091,12 @@ class Proof_System:
             num_reps = this_reps
             limit_index = i
             limit_final = this_final
+        elif _try_always_ge(this_reps, num_reps):
+          pass
+        elif _try_always_ge(num_reps, this_reps):
+          num_reps = this_reps
+          limit_index = i
+          limit_final = this_final
         else:
           # There are two different decreasing exponents in the rule and at
           # least one is a non-constant expression.
@@ -2110,12 +2116,20 @@ class Proof_System:
           in_var = next(iter(in_vars))
           req_min = rule.min_list[i]
           is_lim = i == limit_index
-          # WARNING: See apply_diff_rule — assumes no non-limiting decreasing AE blocks.
-          self.last_rule_var_info[in_var] = (
-            _ae_min_for_var(new_block.num, in_var, delta=-req_min + (0 if (is_lim or self.zero_exponents_end) else 1)),
-            is_lim,
-            req_min,
+          check_expr = new_block.num
+          func = rule.func_list[i]
+          if not is_lim and func and func.is_decreasing:
+            last_start = func.apply_rep(new_block.num, num_reps - 1)
+            if isinstance(last_start, Algebraic_Expression):
+              check_expr = last_start
+          req_cur_min = _ae_min_for_var(
+            check_expr, in_var, delta=-req_min + (0 if (is_lim or self.zero_exponents_end) else 1)
           )
+          if in_var in self.last_rule_var_info:
+            prev_min, prev_lim, prev_req = self.last_rule_var_info[in_var]
+            self.last_rule_var_info[in_var] = (min(prev_min, req_cur_min), prev_lim or is_lim, max(prev_req, req_min))
+          else:
+            self.last_rule_var_info[in_var] = (req_cur_min, is_lim, req_min)
       if i == limit_index:
         # Directly set the decreasing exponent that reached minimum to avoid
         # subtracting two giant ExpInts.
@@ -2187,6 +2201,13 @@ def _const_matches(min_val, current_val):
   if getattr(min_val, "is_inf", False):
     return bool(getattr(current_val, "is_inf", False))
   return current_val == min_val
+
+
+def _try_always_ge(a, b):
+  try:
+    return always_ge(a, b)
+  except (Exp_Int.ExpIntException, TypeError, NotImplementedError):
+    return False
 
 
 def _ae_min_for_var(expr, x, delta=0):

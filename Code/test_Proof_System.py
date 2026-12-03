@@ -762,7 +762,9 @@ class ProofSystemTest(unittest.TestCase):
     )
 
     x_expr = Algebraic_Expression.Expression_from_string("(x+5)")
-    symbolic_exp = exp_int(3, x_expr)
+    symbolic_exp = exp_int(3, x_expr)  # >= 3^5 = 243 >= 5
+
+    # Case 1: Const limiting block first, provably larger symbolic ExpInt second -> succeeds.
     cur_tape = Tape.Chain_Tape()
     cur_tape.init(0, 0, self.options)
     cur_tape.dir = Turing_Machine.RIGHT
@@ -772,8 +774,142 @@ class ProofSystemTest(unittest.TestCase):
       Tape.Repeated_Symbol(1, 5),
       Tape.Repeated_Symbol(2, symbolic_exp),
     ]
-    success, _ = prover.apply_rule(rule, (state_A, cur_tape, None))
-    self.assertFalse(success)
+    success, res = prover.apply_rule(rule, (state_A, cur_tape, None))
+    self.assertTrue(success)
+    new_tape = res[0].new_tape
+    # Block 1 depleted to 0 (removed); Block 2 reduced by 5.
+    self.assertEqual(len(new_tape.tape[1]), 2)
+    self.assertEqual(new_tape.tape[1][1].symbol, 2)
+    self.assertTrue(Proof_System._nums_equal(new_tape.tape[1][1].num, symbolic_exp - 5))
+
+    # Case 2: Provably larger symbolic ExpInt first, const limiting block second -> succeeds.
+    cur_tape_rev = Tape.Chain_Tape()
+    cur_tape_rev.init(0, 0, self.options)
+    cur_tape_rev.dir = Turing_Machine.RIGHT
+    cur_tape_rev.tape[0] = [Tape.Repeated_Symbol(0, InfNat())]
+    cur_tape_rev.tape[1] = [
+      Tape.Repeated_Symbol(0, InfNat()),
+      Tape.Repeated_Symbol(1, symbolic_exp),
+      Tape.Repeated_Symbol(2, 5),
+    ]
+    success_rev, res_rev = prover.apply_rule(rule, (state_A, cur_tape_rev, None))
+    self.assertTrue(success_rev)
+    new_tape_rev = res_rev[0].new_tape
+    self.assertEqual(len(new_tape_rev.tape[1]), 2)
+    self.assertEqual(new_tape_rev.tape[1][1].symbol, 1)
+    self.assertTrue(Proof_System._nums_equal(new_tape_rev.tape[1][1].num, symbolic_exp - 5))
+
+    # Case 3: Incomparable symbolic ExpInt (3^(x+1) has min 3 < 5, unbounded above) -> fails.
+    small_symbolic_exp = exp_int(3, Algebraic_Expression.Expression_from_string("(x+1)"))
+    cur_tape_incomp = Tape.Chain_Tape()
+    cur_tape_incomp.init(0, 0, self.options)
+    cur_tape_incomp.dir = Turing_Machine.RIGHT
+    cur_tape_incomp.tape[0] = [Tape.Repeated_Symbol(0, InfNat())]
+    cur_tape_incomp.tape[1] = [
+      Tape.Repeated_Symbol(0, InfNat()),
+      Tape.Repeated_Symbol(1, 5),
+      Tape.Repeated_Symbol(2, small_symbolic_exp),
+    ]
+    success_incomp, _ = prover.apply_rule(rule, (state_A, cur_tape_incomp, None))
+    self.assertFalse(success_incomp)
+
+    # Case 4: Non-limiting decreasing Algebraic_Expression records last_start in last_rule_var_info.
+    ae_x = Algebraic_Expression.Expression_from_string("(x+6)")
+    x_var = ae_x.variable_restricted()
+    cur_tape_ae = Tape.Chain_Tape()
+    cur_tape_ae.init(0, 0, self.options)
+    cur_tape_ae.dir = Turing_Machine.RIGHT
+    cur_tape_ae.tape[0] = [Tape.Repeated_Symbol(0, InfNat())]
+    cur_tape_ae.tape[1] = [
+      Tape.Repeated_Symbol(0, InfNat()),
+      Tape.Repeated_Symbol(1, 3),
+      Tape.Repeated_Symbol(2, ae_x),
+    ]
+    success_ae, _ = prover.apply_rule(rule, (state_A, cur_tape_ae, None))
+    self.assertTrue(success_ae)
+    # Start of last (3rd) iteration has x+4; min required is 1, so req_cur_min = 4 - 1 = 3.
+    self.assertIn(x_var, prover.last_rule_var_info)
+    req_cur_min, is_lim, req_min = prover.last_rule_var_info[x_var]
+    self.assertEqual(req_cur_min, 3)
+    self.assertFalse(is_lim)
+    self.assertEqual(req_min, 1)
+
+  def test_apply_linear_rule_multiple_decreasing_always_ge(self):
+    """Test apply_linear_rule with multiple decreasing exponents where one is provably >= the other."""
+    from Exp_Int import exp_int
+    from Macro import Rule_Func
+
+    tm = IO.parse_tm("1RB1RA_0LC1RF_1LE1LD_0LB1LC_0RA---_0RD0LF")
+    prover = Proof_System.Proof_System(tm, self.options, "")
+    state_A = Turing_Machine.Simple_Machine_State(0)
+
+    a_var = Algebraic_Expression.Variable()
+    b_var = Algebraic_Expression.Variable()
+    var_list = [None, None, a_var, b_var]
+    min_list = [InfNat(), InfNat(), 1, 1]
+    func_list = [
+      None,
+      None,
+      Rule_Func.Subtract_Func(var=a_var, min=1, const=1),
+      Rule_Func.Subtract_Func(var=b_var, min=1, const=1),
+    ]
+
+    def make_tape(n1, n2):
+      t = Tape.Chain_Tape()
+      t.init(0, 0, self.options)
+      t.dir = Turing_Machine.RIGHT
+      t.tape[0] = [Tape.Repeated_Symbol(0, InfNat())]
+      t.tape[1] = [
+        Tape.Repeated_Symbol(0, InfNat()),
+        Tape.Repeated_Symbol(1, n1),
+        Tape.Repeated_Symbol(2, n2),
+      ]
+      return t
+
+    iter_rule = Proof_System.Iterated_Rule(
+      var_list=var_list,
+      min_list=min_list,
+      func_list=func_list,
+      result_tape=make_tape(1, 1),
+      num_steps=None,
+      num_loops=5,
+      rule_num=1,
+      states_last_seen={},
+      depth=2,
+      initial_state=state_A,
+    )
+
+    symbolic_exp = exp_int(3, Algebraic_Expression.Expression_from_string("(x+5)"))
+    small_symbolic_exp = exp_int(3, Algebraic_Expression.Expression_from_string("(x+1)"))
+
+    # Provably larger symbolic ExpInt first, const second -> succeeds.
+    ok, res = prover.apply_rule(iter_rule, (state_A, make_tape(symbolic_exp, 5), None))
+    self.assertTrue(ok)
+    self.assertTrue(Proof_System._nums_equal(res[0].new_tape.tape[1][1].num, symbolic_exp - 5))
+
+    # Const first, provably larger symbolic ExpInt second -> succeeds.
+    ok2, res2 = prover.apply_rule(iter_rule, (state_A, make_tape(5, symbolic_exp), None))
+    self.assertTrue(ok2)
+    self.assertTrue(Proof_System._nums_equal(res2[0].new_tape.tape[1][1].num, symbolic_exp - 5))
+
+    # Incomparable -> fails.
+    ok3, _ = prover.apply_rule(iter_rule, (state_A, make_tape(5, small_symbolic_exp), None))
+    self.assertFalse(ok3)
+
+  def test_7x2_a19_block2_proves_past_level4(self):
+    """Regression test: Machines/7x2-a19 -n2 applies multi-decreasing Diff Rule via always_ge and proves Level >= 6."""
+    import copy
+
+    tm = IO.parse_tm("1RB0RG_1RC1RB_0RD1RZ_0LE0LD_0LF1LE_1RA1LF_1LC0RB")
+    macro_tm = Turing_Machine.Backsymbol_Macro_Machine(Turing_Machine.Block_Macro_Machine(tm, 2))
+    options = copy.copy(self.options)
+    options.prover_level = Proof_System.ProverLevel.ITERATED
+    options.compute_steps = False
+    options.debug_reprove = True
+    sim = Simulator.Simulator(macro_tm, options)
+    sim.loop_run(10_000)
+    self.assertEqual(sim.prover.num_failed_proofs, 0)
+    self.assertGreaterEqual(max(sim.prover.num_rules_by_level), 6)
 
   def test_limited_rules_zero_dist_slicing(self):
     """Test that Limited_Diff_Rule with left_dist=0 or right_dist=0 slices and restores the tape properly."""
