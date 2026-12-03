@@ -577,7 +577,7 @@ class ProofSystemTest(unittest.TestCase):
       Tape.Repeated_Symbol(0, 20),
     ]
     state_A = Turing_Machine.Simple_Machine_State(0)
-    base_config = (state_A, tape, None)
+    base_config = (state_A, tape, 42)
     base_stripped = Proof_System.strip_config(state_A, Turing_Machine.RIGHT, tape.tape)
 
     buf = io.StringIO()
@@ -596,6 +596,8 @@ class ProofSystemTest(unittest.TestCase):
     self.assertIn(" ≥ ", output)
     self.assertIn("  Loops: ", output)
     self.assertIn("  Steps: ", output)
+    expected_total_loops = 42 + 1 + prover.num_loops + tm.total_eval_loops
+    self.assertIn(f"  Proven at: {expected_total_loops:_} loops\n", output)
     self.assertNotIn("  Steps: (", output)
     self.assertNotIn("** Testing new rule **", output)
     self.assertNotIn("++ Applying Rule ++", output)

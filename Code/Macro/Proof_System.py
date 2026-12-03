@@ -920,11 +920,13 @@ class Proof_System:
       print(arg, end=" ")
     print()
 
-  def _print_new_rule(self, rule):
+  def _print_new_rule(self, rule, total_loops=None):
     print()
     print("New Rule:")
     for line in str(rule).splitlines():
       print("  " + line)
+    if total_loops is not None:
+      print(f"  Proven at: {total_loops}")
 
   def print_rules(self, args=None):
     all_rules = {}
@@ -1572,7 +1574,10 @@ class Proof_System:
           rule.make_limited(left_dist, right_dist)
 
         if (self.verbose or self.print_new_rules) and _rule_signature(rule) not in self._rule_signatures:
-          self._print_new_rule(rule)
+          total_loops = (
+            new_loop_num + 1 + self.num_loops + self.machine.total_eval_loops if new_loop_num is not None else None
+          )
+          self._print_new_rule(rule, total_loops=total_loops)
 
       if not rule:
         if self.verbose:
@@ -1649,7 +1654,10 @@ class Proof_System:
       )
 
       if (self.verbose or self.print_new_rules) and _rule_signature(rule) not in self._rule_signatures:
-        self._print_new_rule(rule)
+        total_loops = (
+          new_loop_num + 1 + self.num_loops + self.machine.total_eval_loops if new_loop_num is not None else None
+        )
+        self._print_new_rule(rule, total_loops=total_loops)
 
       if self.debug_reprove:
         self._debug_reprove_rule(rule, full_config)
