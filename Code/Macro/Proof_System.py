@@ -1298,16 +1298,17 @@ class Proof_System:
     }
     # Run the simulator
     gen_sim.verbose_print()
+    checked_nums: dict[int, object] = {}
     while gen_sim.num_loops < delta_loop:
       block = gen_sim.tape.get_top_block()
-      while ae.min_val(block.num) <= 0:
+      while ae.min_val(block._num) <= 0:
         # This corresponds to a block which looks like (abc)^(n+0).
         # With --exp-const-blocks (enabled by default), try forcing n = 0 by pinning the block
         # as constant from the start and reproving so any resulting block merges happen in sync.
-        block_vars = variables(block.num)
+        block_vars = variables(block._num)
         if getattr(self.options, "const_blocks", True) and len(block_vars) == 1:
           x = next(iter(block_vars))
-          if x not in capped_vars and _subst_var_zero(block.num, {x: ConstantToExpression(0)}) == 0:
+          if x not in capped_vars and _subst_var_zero(block._num, {x: ConstantToExpression(0)}) == 0:
             if self.verbose:
               self.print_this(
                 f"[PROVER] Reproving with constant block {init_var_pos[x]} ({x} = 0) at loop {gen_sim.num_loops}"
@@ -1326,12 +1327,7 @@ class Proof_System:
           print()
         return None
 
-      prev_top_vars = variables(block.num)
-      prev_top_var = next(iter(prev_top_vars)) if len(prev_top_vars) == 1 else None
-      prev_top_is_ae = prev_top_var is not None and isinstance(block.num, Algebraic_Expression)
-      prev_top_min = _ae_min_for_var(block.num, prev_top_var) if prev_top_is_ae else None
-      # Sub-transition min after popping 1 symbol (before pushing), used for macro moves.
-      prev_top_sub_min = _ae_min_for_var(block.num, prev_top_var, delta=-1) if prev_top_is_ae else None
+      prev_top_num = block._num
       prev_num_rule_moves = gen_sim.num_rule_moves
       prev_num_macro_moves = gen_sim.num_macro_moves
       prev_num_chain_moves = gen_sim.num_chain_moves
@@ -1360,31 +1356,46 @@ class Proof_System:
               min_val[v] = req_cur_min
         gen_sim.prover.last_rule_var_info = None
       if gen_sim.num_macro_moves > prev_num_macro_moves:
+        prev_top_vars = variables(prev_top_num)
         for v in prev_top_vars:
           can_start_at_zero[v] = False
-        if self.zero_exponents_end and prev_top_var in min_val and prev_top_sub_min is not None:
-          min_val[prev_top_var] = min(min_val[prev_top_var], prev_top_sub_min)
-      elif gen_sim.num_chain_moves > prev_num_chain_moves and prev_top_var in can_start_at_zero:
-        if prev_top_min is not None and prev_top_min < min_val[prev_top_var]:
-          can_start_at_zero[prev_top_var] = False
+        if self.zero_exponents_end and len(prev_top_vars) == 1:
+          prev_top_var = next(iter(prev_top_vars))
+          if prev_top_var in min_val and isinstance(prev_top_num, Algebraic_Expression):
+            prev_top_sub_min = _ae_min_for_var(prev_top_num, prev_top_var, delta=-1)
+            if prev_top_sub_min < min_val[prev_top_var]:
+              min_val[prev_top_var] = prev_top_sub_min
+      elif gen_sim.num_chain_moves > prev_num_chain_moves:
+        prev_top_vars = variables(prev_top_num)
+        if len(prev_top_vars) == 1:
+          prev_top_var = next(iter(prev_top_vars))
+          if prev_top_var in can_start_at_zero and isinstance(prev_top_num, Algebraic_Expression):
+            prev_top_min = _ae_min_for_var(prev_top_num, prev_top_var)
+            if prev_top_min < min_val[prev_top_var]:
+              can_start_at_zero[prev_top_var] = False
 
-      # Update min_val for each expression.
-      # TODO: We only need to update for the blocks on each side of head.
-      # TODO: Better yet, build these checks into the data type!
+      # Update min_val for each expression (skipping already-checked immutable block counts).
       for dir in range(2):
         for block in gen_sim.tape.tape[dir]:
-          vars = variables(block.num)
+          num = block._num
+          if type(num) is ConstInt or num.is_inf:
+            continue
+          nid = id(num)
+          if nid in checked_nums:
+            continue
+          checked_nums[nid] = num
+          vars = variables(num)
           if len(vars) > 1:
             # Allow simulation to continue; we'll recover at the end if the extra
             # variables come from blocks that end up as constants.
             saw_multi_vars = True
-            cur_min = ae.min_val(block.num)
+            cur_min = ae.min_val(num)
             for x in vars:
               if x in min_val and cur_min < min_val[x]:
                 min_val[x] = cur_min
-          elif len(vars) == 1 and isinstance(block.num, Algebraic_Expression):
-            x = list(vars)[0]
-            cur_min = _ae_min_for_var(block.num, x)
+          elif len(vars) == 1 and isinstance(num, Algebraic_Expression):
+            x = next(iter(vars))
+            cur_min = _ae_min_for_var(num, x)
             if cur_min < min_val[x]:
               min_val[x] = cur_min
 

@@ -232,14 +232,18 @@ class Simulator:
     # Note: We increment the number of loops early to take care of all the
     # places step() could early-return.
     self.num_loops += 1
+    remaining_loops = None
+    prover_loops_changed = True
     if self.prover:
       allow_log = self._last_step_was_record if self.only_record_configs else True
       self._last_step_was_record = False
+      prev_prover_loops = self.prover.num_loops
       remaining_loops = max(0, max_loops - self.total_loops) if max_loops else None
       # Log the configuration in the prover and apply rule if possible.
       prover_result = self.prover.log_and_apply(
         self.tape, self.state, self.num_loops - 1, remaining_loops=remaining_loops, allow_log=allow_log
       )
+      prover_loops_changed = self.prover.num_loops != prev_prover_loops
 
       # Proof system says that machine will repeat forever
       if prover_result.condition == Proof_System.INF_REPEAT:
@@ -300,7 +304,10 @@ class Simulator:
     # Get current symbol
     cur_symbol = self.tape.get_top_symbol()
     # Lookup TM transition rule (sharing remaining loop budget with macro-table evaluation)
-    loop_budget = max(0, max_loops - self.total_loops) if max_loops else None
+    if max_loops:
+      loop_budget = remaining_loops if not prover_loops_changed else max(0, max_loops - self.total_loops)
+    else:
+      loop_budget = None
     trans = self.machine.get_trans_object(cur_symbol, self.state, self.dir, loop_budget=loop_budget)
     self.op_state = trans.condition
     self.op_details = trans.condition_details
