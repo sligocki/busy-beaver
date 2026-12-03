@@ -33,6 +33,7 @@ import tempfile
 import time
 from typing import Any
 
+from Benchmark_Profile import PROFILE_BUCKETS, compare_profiles, run_profile
 from Benchmark_Worker import run_single_tm
 from Big_Interval import BigInterval, IntervalWidth, Knuth10
 import Features
@@ -1656,8 +1657,56 @@ def main(argv: list[str] | None = None) -> int:
   p_mat.add_argument("--markdown", type=Path, help="Optional path to save full Markdown report")
   p_mat.add_argument("--color", choices=["auto", "always", "never"], default="auto")
 
+  # Subcommand: profile (run cProfile across dataset or compare two saved profiles)
+  p_prof = subparsers.add_parser(
+    "profile",
+    help="Profile benchmark dataset with cProfile (or compare two saved profiles)",
+    description=(
+      "Run cProfile across a benchmark dataset (in parallel workers, merging .prof stats by bucket)\n"
+      "or compare two previously saved profile runs.\n\n"
+      "Examples:\n"
+      "  Benchmark.py profile\n"
+      "  Benchmark.py profile --full --top 35\n"
+      "  Benchmark.py profile --tm 1RB0LC0RD_1LA1RC2RA_2LA0LB0RB_2LD---1LA --block-size 2\n"
+      "  Benchmark.py profile --compare benchmarks/results/profiles/<base> benchmarks/results/profiles/<cand>\n"
+    ),
+    formatter_class=argparse.RawDescriptionHelpFormatter,
+  )
+  _add_common_run_args(p_prof, default_jobs)
+  p_prof.add_argument("--tm", help="Optional TM string or substring filter to profile a single/subset of TMs")
+  p_prof.add_argument("--block-size", type=int, default=None, help="Optional block_size override (e.g. with --tm)")
+  p_prof.add_argument("--top", type=int, default=25, help="Number of top functions to display [default: 25]")
+  p_prof.add_argument("--sort", choices=["tottime", "cumtime", "both"], default="both")
+  p_prof.add_argument(
+    "--slow-threshold",
+    type=float,
+    default=1.0,
+    help="Sim-time threshold (seconds) separating 'slow' vs 'fast' profile buckets [default: 1.0]",
+  )
+  p_prof.add_argument("--out-dir", type=Path, help="Directory to save merged .prof files and summary.md")
+  p_prof.add_argument("--no-save", action="store_true", default=False, help="Do not save .prof files or summary.md")
+  p_prof.add_argument(
+    "--compare",
+    nargs=2,
+    type=Path,
+    metavar=("BASE", "CAND"),
+    help="Compare two saved .prof files or profile directories instead of running a new profile",
+  )
+  p_prof.add_argument(
+    "--bucket",
+    choices=list(PROFILE_BUCKETS),
+    default="all",
+    help="Which bucket to compare when --compare is given directories [default: all]",
+  )
+  p_prof.add_argument(
+    "--compare-sort",
+    choices=["delta", "tottime", "cumtime"],
+    default="delta",
+    help="Sort order for --compare diff table [default: delta]",
+  )
+
   args, unknown_args = parser.parse_known_args(argv)
-  if args.subcommand not in ("status", "feature", "diff") and unknown_args:
+  if args.subcommand not in ("status", "feature", "diff", "profile") and unknown_args:
     parser.error(f"unrecognized arguments: {' '.join(unknown_args)}")
 
   if args.subcommand == "status":
@@ -1909,6 +1958,69 @@ def main(argv: list[str] | None = None) -> int:
     report_path = args.markdown or _default_report_path("matrix", dataset_name)
     _save_and_print_report(summary, report_md, report_path, color_mode=args.color)
     return 0 if summary["correctness_passed"] else 1
+
+  elif args.subcommand == "profile":
+    if args.compare:
+      base_path, cand_path = args.compare
+      diff_md = compare_profiles(
+        base_path=base_path,
+        cand_path=cand_path,
+        bucket=args.bucket,
+        top_n=args.top,
+        sort_by=args.compare_sort,
+      )
+      print(diff_md)
+      return 0
+
+    sim_flags = list(unknown_args)
+    if sim_flags and sim_flags[0] == "--":
+      sim_flags = sim_flags[1:]
+    try:
+      cfg = BenchConfig.from_flags(sim_flags) if sim_flags else CONFIG_PRESETS["default"]
+    except ValueError as e:
+      parser.error(str(e))
+
+    dataset_arg = "full" if args.full else args.dataset
+    dataset_path, entries = load_dataset(dataset_arg)
+    dataset_name = dataset_path.stem.removesuffix(".jsonl")
+
+    if args.tm:
+      matched = [e for e in entries if args.tm in e["tm"] or args.tm == e.get("name")]
+      if matched:
+        entries = [dict(e) for e in matched]
+      else:
+        entries = [{"tm": args.tm, "max_loops": args.max_loops or 10_000, "tape_limit": 50}]
+      dataset_name = f"tm_{_safe_slug(args.tm[:24])}"
+
+    if args.block_size is not None:
+      entries = [dict(e, block_size=args.block_size) for e in entries]
+
+    out_dir: Path | None = None
+    if not args.no_save:
+      if args.out_dir is not None:
+        out_dir = args.out_dir
+      else:
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        rev = get_git_sha() or "nogit"
+        out_dir = RESULTS_DIR / "profiles" / f"{ts}_{rev}_{_safe_slug(dataset_name)}_{_safe_slug(cfg.name)}"
+
+    print(f"Profiling '{cfg.name}' on {len(entries)} TM(s) ({dataset_name}, jobs={args.jobs})...")
+    _, report_md = run_profile(
+      entries=entries,
+      config_dict=cfg.to_dict(),
+      dataset_name=dataset_name,
+      undecided_mode=args.undecided_mode,
+      max_loops_override=args.max_loops,
+      time_limit_sec=args.time_limit,
+      loop_multiplier=args.loop_multiplier,
+      jobs=args.jobs,
+      slow_threshold_sec=args.slow_threshold,
+      top_n=args.top,
+      sort_mode=args.sort,
+      out_dir=out_dir,
+    )
+    print(report_md)
+    return 0
 
   return 0
 
