@@ -153,6 +153,21 @@ def knuth10_ge(val_expr, target_args: list[int]) -> bool:
     return True
   if not HAS_BIG_INTERVAL:
     return False
+  # Fast-path O(1) pre-filter for large targets (len(target_args) >= 2 means >= 10^1000).
+  exact = (
+    Exp_Int.try_eval(val_expr) if hasattr(Exp_Int, "try_eval") else (val_expr if isinstance(val_expr, int) else None)
+  )
+  if exact is not None:
+    if int(exact).bit_length() < 3322:  # < 10^1000
+      return False
+    return Knuth10.lower_bound_from_int(int(exact)) >= Knuth10(*target_args)
+  if hasattr(Exp_Int, "uparrow_size_approx"):
+    u = Exp_Int.uparrow_size_approx(val_expr)
+    if u[0] == 2 and type(u[1]) is int:
+      if len(target_args) >= 3 and u[1] < 1000:
+        return False
+      if len(target_args) == 2 and u[1] + 1 < target_args[1] and isinstance(u[2], (int, float)) and u[2] < 1e100:
+        return False
   try:
     bi = to_BigInterval(val_expr)
     return bi.lower >= Knuth10(*target_args)

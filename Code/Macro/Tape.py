@@ -9,7 +9,7 @@ import sys
 
 sys.path.append("..")
 from Big_Interval import BigInterval
-from Exp_Int import ExpIntGaveUp
+from Exp_Int import ExpIntGaveUp, sum_exp_ints
 from NatExpr import (
   _CONST_INT_CACHE,
   _CONST_INT_CACHE_MAX,
@@ -141,9 +141,9 @@ class Chain_Tape:
 
   def get_macro_size(self):
     """Get total number of finite macro cells on the tape."""
-    blocks = [block.num for block in self.tape[0][1:]] + [block.num for block in self.tape[1][1:]]
+    blocks = [block._num for block in self.tape[0][1:]] + [block._num for block in self.tape[1][1:]]
     try:
-      return sum(blocks, 0)
+      return sum_exp_ints(blocks)
     except ExpIntGaveUp:
       return max(blocks, default=0)
 
