@@ -11,6 +11,7 @@ import Exp_Int
 import Halting_Lib
 import IO
 import io_pb2
+import TM_Print
 from NatExpr import approx_and_full_str
 from Macro import Block_Finder, Proof_System, Simulator, Turing_Machine
 
@@ -89,8 +90,8 @@ def run(machine, block_size, back, options):
       approx_and_full_str(sim.get_nonzeros(), max_chars=options.max_print_chars, use_big_interval=use_big_interval),
     )
     print(
-      "Span:    ",
-      approx_and_full_str(sim.get_span(), max_chars=options.max_print_chars, use_big_interval=use_big_interval),
+      "Max Span:",
+      approx_and_full_str(sim.get_max_span(), max_chars=options.max_print_chars, use_big_interval=use_big_interval),
     )
     if options.latex:
       print()
@@ -287,7 +288,11 @@ if __name__ == "__main__":
   machine.init_state = Turing_Machine.Simple_Machine_State(start_state)
 
   if not options.quiet:
-    print(Turing_Machine.machine_ttable_to_str(machine))
+    if machine.num_states <= 10 and machine.num_symbols <= 10:
+      print()
+      print(TM_Print.tm_to_markdown(machine))
+    print(machine.ttable_str())
+    print()
 
   run(
     machine,

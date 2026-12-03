@@ -4,7 +4,7 @@ import abc
 import fractions
 import math
 
-from Big_Interval import BigInterval
+from Big_Interval import BigInterval, _arrows_str
 
 
 _EMPTY_VAR_LEVELS: dict = {}
@@ -220,6 +220,84 @@ def approx_or_full_str(value, max_chars: int = 100, use_big_interval: bool = Tru
     return str(value)
   if max_chars and expr_str_len(value) > max_chars:
     return big_interval_str(value) if use_big_interval else approx_str(value)
+  return expr_str(value)
+
+
+def _short_knuth10_str(k) -> str:
+  if len(k.args) == 1:
+    a0 = k.args[0]
+    if a0 < 10**6:
+      return f"{a0:_}"
+    return f"~10^{len(str(a0)) - 1}"
+  top_level = len(k.args) - 1
+  ak = k.args[top_level]
+  arrows = _arrows_str(top_level)
+  if top_level == 1:
+    return f"~10↑↑{ak}"
+  if ak == 1:
+    return f"10{arrows} ..."
+  return f"(10{arrows})^{ak} ..."
+
+
+def short_approx_str(value) -> str:
+  """Return a very short approximation of `value` (e.g. '10↑¹⁰ ...') for compact tape display."""
+  if value is None:
+    return "N/A"
+  if isinstance(value, BigInterval):
+    return _short_knuth10_str(value.upper)
+  if type(value).__name__ == "Variable":
+    return str(value)
+  expr = NatExpr.wrap(value)
+  if expr.is_inf or not expr.is_const:
+    return expr_str(expr)
+
+  val_int = expr.try_eval()
+  if val_int is not None and abs(val_int) < 10**10:
+    return f"{val_int:_}"
+
+  val = expr.uparrow_size_approx
+  if val[0] >= 3:
+    arrows = _arrows_str(val[0])
+    arg = val[1]
+    arg_int = arg.try_eval() if hasattr(arg, "try_eval") else (arg if isinstance(arg, int) else None)
+    if arg_int is not None and abs(arg_int) < 10**10:
+      return f"~10{arrows} {arg_int:_}"
+    return f"10{arrows} ..."
+
+  assert val[0] == 2, val
+  height, top = val[1], val[2]
+
+  if not isinstance(height, (int, float)):
+    h_int = height.try_eval() if hasattr(height, "try_eval") else None
+    if h_int is None:
+      return "10↑↑ ..."
+    height = h_int
+
+  if height == 0 and top < 10**10:
+    return f"{val_int:_}" if val_int is not None else expr_str(expr)
+  while top >= 10**10:
+    top = math.log10(top)
+    height += 1
+  if height <= 1:
+    exp = math.log10(top) if height == 0 else top
+    return f"~10^{exp:_.1f}"
+
+  if height >= 10**10:
+    return f"~10↑↑10^{math.log10(height):.1f}"
+  while top >= 1:
+    top = math.log10(top)
+    height += 1
+  height = height - 1 + top
+  return f"~10↑↑{height:_.1f}"
+
+
+def short_approx_or_full_str(value, max_chars: int = 100) -> str:
+  if value is None:
+    return "N/A"
+  if type(value).__name__ == "Variable":
+    return str(value)
+  if max_chars and expr_str_len(value) > max_chars:
+    return short_approx_str(value)
   return expr_str(value)
 
 

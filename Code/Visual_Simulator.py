@@ -9,6 +9,7 @@ import sys
 from dataclasses import dataclass
 
 import IO
+import TM_Print
 from Direct_Simulator import DirectSimulator, State
 from Macro import Turing_Machine
 from Parse_Config import STATES, expand_config, parse_tape_config
@@ -91,7 +92,7 @@ def run_visual(sim: DirectSimulator, filter: PrintFilter, args):
 
 
 def ttable_with_colors(tm):
-  s = Turing_Machine.machine_ttable_to_str(tm)
+  s = TM_Print.tm_to_markdown(tm)
   for symb, col in zip(Turing_Machine.SYMBOLS, COLOR):
     s = s.replace(" " + symb, " \033[%dm%s\033[0m" % (col, symb))
   return s

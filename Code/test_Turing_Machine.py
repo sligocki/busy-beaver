@@ -47,56 +47,39 @@ class SystemTest(unittest.TestCase):
 
     self.assertEqual(trans.condition, Turing_Machine.INF_REPEAT)
 
-  def test_machine_ttable_to_str(self):
+  def test_tm_to_markdown(self):
+    import TM_Print
+
     self.assertEqual(
-      Turing_Machine.machine_ttable_to_str(self.load_tm("2x2-6-4")),
-      """
-Transition table:
-
-       +-----+-----+
-       |  0  |  1  |
-   +---+-----+-----+
-   | A | 1RB | 1LB |
-   +---+-----+-----+
-   | B | 1LA | 1RZ |
-   +---+-----+-----+
-
+      TM_Print.tm_to_markdown(self.load_tm("2x2-6-4")),
+      """\
+|     |  0  |  1  |
+| :-: | :-: | :-: |
+|  A  | 1RB | 1LB |
+|  B  | 1LA | 1RZ |
 """,
     )
 
     # Test machine with >2 states and symbols
     self.assertEqual(
-      Turing_Machine.machine_ttable_to_str(self.load_tm("3x3-e17")),
-      """
-Transition table:
-
-       +-----+-----+-----+
-       |  0  |  1  |  2  |
-   +---+-----+-----+-----+
-   | A | 1RB | 2LA | 1LC |
-   +---+-----+-----+-----+
-   | B | 0LA | 2RB | 1LB |
-   +---+-----+-----+-----+
-   | C | 1RZ | 1RA | 1RC |
-   +---+-----+-----+-----+
-
+      TM_Print.tm_to_markdown(self.load_tm("3x3-e17")),
+      """\
+|     |  0  |  1  |  2  |
+| :-: | :-: | :-: | :-: |
+|  A  | 1RB | 2LA | 1LC |
+|  B  | 0LA | 2RB | 1LB |
+|  C  | 1RZ | 1RA | 1RC |
 """,
     )
 
     # Test machine with Unused transition (---)
     self.assertEqual(
-      Turing_Machine.machine_ttable_to_str(self.load_tm("Lafitte.Papazian.complex")),
-      """
-Transition table:
-
-       +-----+-----+-----+-----+
-       |  0  |  1  |  2  |  3  |
-   +---+-----+-----+-----+-----+
-   | A | 1RB | 2RA | 2LA | 1LA |
-   +---+-----+-----+-----+-----+
-   | B | 2LA | 3RB | --- | 0RA |
-   +---+-----+-----+-----+-----+
-
+      TM_Print.tm_to_markdown(self.load_tm("Lafitte.Papazian.complex")),
+      """\
+|     |  0  |  1  |  2  |  3  |
+| :-: | :-: | :-: | :-: | :-: |
+|  A  | 1RB | 2RA | 2LA | 1LA |
+|  B  | 2LA | 3RB | --- | 0RA |
 """,
     )
 

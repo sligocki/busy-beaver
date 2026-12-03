@@ -302,59 +302,6 @@ SYMBOLS = string.digits + "-"
 DIRS = "LRS-"
 
 
-def machine_ttable_to_str(machine):
-  """
-  Pretty-print the contents of the Turing machine.
-  This method prints the state transition information
-  (number to print, direction to move, next state) for each state
-  but not the contents of the tape.
-  """
-
-  result = ""
-
-  result += "\n"
-  result += "Transition table:\n"
-  result += "\n"
-
-  trans_table = machine.trans_table
-
-  result += "       "
-  for j in range(len(trans_table[0])):
-    result += "+-----"
-  result += "+\n"
-
-  result += "       "
-  for j in range(len(trans_table[0])):
-    result += "|  %d  " % j
-  result += "|\n"
-
-  result += "   +---"
-  for j in range(len(trans_table[0])):
-    result += "+-----"
-  result += "+\n"
-
-  for i in range(len(trans_table)):
-    result += "   | %c " % STATES[i]
-    for j in range(len(trans_table[i])):
-      result += "| "
-      if trans_table[i][j].condition == UNDEFINED:
-        result += "--- "
-      else:
-        result += "%c" % SYMBOLS[trans_table[i][j].symbol_out]
-        result += "%c" % DIRS[trans_table[i][j].dir_out]
-        result += "%c " % STATES[trans_table[i][j].state_out]
-    result += "|\n"
-
-    result += "   +---"
-    for j in range(len(trans_table[0])):
-      result += "+-----"
-    result += "+\n"
-
-  result += "\n"
-
-  return result
-
-
 class Simple_Machine_State(int):
   """Wrapper provides a pretty-printer for a Turing machine's integer state."""
 

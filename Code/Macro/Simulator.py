@@ -17,7 +17,7 @@ from Exp_Int import ExpIntGaveUp
 import Features
 import Iterated_Expression
 from Iterated_Expression import IteratedExprGaveUp
-from NatExpr import approx_and_full_str, approx_str, big_interval_str
+from NatExpr import approx_and_full_str
 from Macro import Proof_System, Tape, Turing_Machine
 from Macro.Turing_Machine import LEFT, RIGHT
 
@@ -388,39 +388,43 @@ class Simulator:
 
   def get_max_span(self):
     """Get maximum base-symbol tape span reached during simulation."""
-    return Turing_Machine.block_size(self.machine.init_symbol) * self._max_effective_tape_size
+    bs = Turing_Machine.block_size(self.machine.init_symbol)
+    return self._max_effective_tape_size if bs == 1 else bs * self._max_effective_tape_size
 
   def print_self(self):
     self.print_steps()
-    print("Elapsed time:", time.time() - self.start_time)
+    print(f"Elapsed time: {time.time() - self.start_time:.3f}s")
     print(self.tape.print_with_state(self.state, use_big_interval=self.use_big_interval))
-    print("Num Nonzeros:", approx_and_full_str(self.get_nonzeros(), use_big_interval=self.use_big_interval))
-    print("Span:", approx_and_full_str(self.get_span(), use_big_interval=self.use_big_interval))
+    print("Max Span:", approx_and_full_str(self.get_max_span(), use_big_interval=self.use_big_interval))
 
   def print_steps(self):
     print()
-    print("         Steps:                     Times Applied:")
-    print(template("Total:", self.step_num, self.total_loops, use_big_interval=self.use_big_interval))
+    total = self.total_loops
+    if total == 0:
+      print("Loops: 0")
+    else:
+      parts = [
+        f"{100 * self.machine.total_eval_loops / total:.0f}% Base",
+        f"{100 * self.num_macro_moves / total:.0f}% Macro",
+        f"{100 * self.num_chain_moves / total:.0f}% Chain",
+      ]
+      if self.prover:
+        parts.append(f"{100 * self.prover.num_loops / total:.0f}% Prover")
+        parts.append(f"{100 * self.num_rule_moves / total:.0f}% Rule")
+      print(f"Loops: {total:_} ({', '.join(parts)})")
     if self.prover:
-      print(template("Outer:", None, self.num_loops, use_big_interval=self.use_big_interval))
-      print(template("Prover:", None, self.prover.num_loops, use_big_interval=self.use_big_interval))
-    print(template("Base:", None, self.machine.total_eval_loops, use_big_interval=self.use_big_interval))
-    print(template("Macro:", self.steps_from_macro, self.num_macro_moves, use_big_interval=self.use_big_interval))
-    print(template("Chain:", self.steps_from_chain, self.num_chain_moves, use_big_interval=self.use_big_interval))
-    if self.prover:
-      print(template("Rule:", self.steps_from_rule, self.num_rule_moves, use_big_interval=self.use_big_interval))
       print("Rules proven:", self.prover.num_rules)
-      for level in sorted(self.prover.num_rules_by_level):
-        print(f"  Level {level} rules:", self.prover.num_rules_by_level[level])
+      rules_by_level = {
+        level: self.prover.num_rules_by_level[level] for level in sorted(self.prover.num_rules_by_level, reverse=True)
+      }
+      print("Rules by level:", rules_by_level)
       if self.prover.num_meta_diff_rules:
         print("  Meta diff rules (depth > 1):", self.prover.num_meta_diff_rules)
-      print("Iterated rules proven:", self.prover.num_linear_rules)
       print("Collatz rules:", self.prover.num_collatz_rules)
       if self.prover.num_duplicate_rules:
         print("Duplicate rules:", self.prover.num_duplicate_rules)
       print("Failed proofs:", self.prover.num_failed_proofs)
       print(f"Prover num past configs: {len(self.prover.past_configs):_}")
-    print("Tape copies:", Tape.Chain_Tape.num_copies)
 
   def verbose_print(self):
     if self.verbose:
@@ -447,12 +451,3 @@ class Simulator:
           print("(%s, %s)" % (self.step_num - self.old_step_num, self.step_num))
         else:
           print()
-
-
-def template(title, steps, loops, use_big_interval=True):
-  """Pretty print row of the steps table."""
-  if steps is not None:
-    steps_str = big_interval_str(steps) if use_big_interval else approx_str(steps)
-  else:
-    steps_str = "N/A"
-  return "%-8s %-20s %20d" % (title, steps_str, loops)
