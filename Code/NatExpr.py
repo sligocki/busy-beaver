@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import abc
 import fractions
 import math
 
@@ -8,10 +7,11 @@ from Big_Interval import BigInterval, _arrows_str
 
 
 _EMPTY_VAR_LEVELS: dict = {}
+_SCALAR_TYPES = (int, float, fractions.Fraction)
 
 
 def is_scalar(value) -> bool:
-  return isinstance(value, (int, float, fractions.Fraction))
+  return type(value) in _SCALAR_TYPES
 
 
 def is_const(value) -> bool:
@@ -358,40 +358,41 @@ def cmp_expr(a, b) -> int:
   return 0
 
 
-class NatExpr(abc.ABC):
-  """Abstract base class for all symbolic counts and expressions."""
+class NatExpr:
+  """Base class for all symbolic counts and expressions."""
 
   var_levels: dict = _EMPTY_VAR_LEVELS
+  is_inf: bool = False
+  is_const: bool = False
 
   @classmethod
   def wrap(cls, val):
+    t = type(val)
+    if t is ConstInt:
+      return val
+    if t is int:
+      if 0 <= val <= _CONST_INT_CACHE_MAX:
+        return _CONST_INT_CACHE[val]
+      return ConstInt(val)
     if isinstance(val, NatExpr):
       return val
     if isinstance(val, int):
       return ConstInt(val)
     if math.isinf(val):
-      return InfNat()
+      return _INF_NAT
     raise TypeError(f"Cannot wrap {type(val)} as NatExpr")
 
   @property
-  def is_inf(self) -> bool:
-    return False
-
-  is_const: bool = False
-
-  @property
-  @abc.abstractmethod
   def uparrow_size_approx(self) -> tuple:
-    pass
+    raise NotImplementedError(f"uparrow_size_approx not implemented for {type(self)}")
 
-  @abc.abstractmethod
   def try_eval(self) -> int | None:
-    pass
+    raise NotImplementedError(f"try_eval not implemented for {type(self)}")
 
   def try_simplify(self) -> NatExpr:
     val = self.try_eval()
     if val is not None:
-      return ConstInt(val)
+      return _CONST_INT_CACHE[val] if 0 <= val <= _CONST_INT_CACHE_MAX else ConstInt(val)
     return self
 
   def approx_str(self) -> str:
@@ -476,53 +477,66 @@ class ConstInt(NatExpr):
   # Standard Magic Methods
   def __add__(self, other):
     if type(other) is ConstInt:
-      return ConstInt(self.val + other.val)
+      v = self.val + other.val
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     if type(other) is int:
-      return ConstInt(self.val + other)
+      v = self.val + other
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     # Note: NatExpr subtypes handle reverse ops
     return NotImplemented
 
   def __radd__(self, other):
     if type(other) is int:
-      return ConstInt(other + self.val)
+      v = other + self.val
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     return NotImplemented
 
   def __sub__(self, other):
     if type(other) is ConstInt:
-      return ConstInt(self.val - other.val)
+      v = self.val - other.val
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     if type(other) is int:
-      return ConstInt(self.val - other)
+      v = self.val - other
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     return NotImplemented
 
   def __rsub__(self, other):
     if type(other) is int:
-      return ConstInt(other - self.val)
+      v = other - self.val
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     return NotImplemented
 
   def __mul__(self, other):
     if type(other) is ConstInt:
-      return ConstInt(self.val * other.val)
+      v = self.val * other.val
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     if type(other) is int:
-      return ConstInt(self.val * other)
+      v = self.val * other
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     return NotImplemented
 
   def __rmul__(self, other):
     if type(other) is int:
-      return ConstInt(other * self.val)
+      v = other * self.val
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     return NotImplemented
 
   def __floordiv__(self, other):
     if type(other) is ConstInt:
-      return ConstInt(self.val // other.val)
+      v = self.val // other.val
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     if type(other) is int:
-      return ConstInt(self.val // other)
+      v = self.val // other
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     return NotImplemented
 
   def __mod__(self, other):
     if type(other) is ConstInt:
-      return ConstInt(self.val % other.val)
+      v = self.val % other.val
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     if type(other) is int:
-      return ConstInt(self.val % other)
+      v = self.val % other
+      return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
     return NotImplemented
 
   def __eq__(self, other):
@@ -627,10 +641,7 @@ class InfNat(NatExpr):
   def try_eval(self):
     return None
 
-  @property
-  def is_inf(self) -> bool:
-    return True
-
+  is_inf: bool = True
   is_const: bool = True
 
   def min_val(self):
@@ -692,3 +703,15 @@ class InfNat(NatExpr):
 
   def __str__(self):
     return "inf"
+
+
+_CONST_INT_CACHE_MAX = 1024
+_CONST_INT_CACHE: tuple[ConstInt, ...] = tuple(ConstInt(i) for i in range(_CONST_INT_CACHE_MAX + 1))
+_INF_NAT = InfNat()
+
+
+def const_int(val: int) -> ConstInt:
+  """Return an interned ConstInt for small non-negative ints, else a new ConstInt."""
+  if 0 <= val <= _CONST_INT_CACHE_MAX:
+    return _CONST_INT_CACHE[val]
+  return ConstInt(val)

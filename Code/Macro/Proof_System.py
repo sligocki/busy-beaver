@@ -9,6 +9,7 @@ import math
 import optparse
 import sys
 from collections import defaultdict
+from operator import attrgetter
 from optparse import OptionGroup, OptionParser, OptionValueError
 import weakref
 
@@ -757,10 +758,15 @@ def _slice_tape_head(seq, dist):
   return seq[:-dist]
 
 
+_GET_STRIPPED = attrgetter("_stripped")
+
+
 def stripped_info(block):
   """Get an abstraction of a tape block. We try to prove rules between
   configuration which have the same abstraction.
   """
+  if hasattr(block, "_stripped"):
+    return block._stripped
   if getattr(block.num, "is_inf", False):
     return block.symbol, -1
   # Note: We treat singleton blocks specially. It's quite common to have many singleton blocks
@@ -778,8 +784,8 @@ def strip_config(state, dir, tape):
   return (
     state,
     dir,
-    tuple(map(stripped_info, tape[0])),
-    tuple(map(stripped_info, tape[1])),
+    tuple(map(_GET_STRIPPED, tape[0])),
+    tuple(map(_GET_STRIPPED, tape[1])),
   )
 
 

@@ -96,19 +96,21 @@ def _format_pstats_table(stats: pstats.Stats, sort_key: str, top_n: int) -> str:
   return "\n".join(lines[start:]).strip()
 
 
-def _format_func_label(func_key: tuple[str, int, str]) -> str:
+def _format_func_label(func_key: tuple[str, int, str], include_lineno: bool = True) -> str:
   filename, lineno, funcname = func_key
   base = os.path.basename(filename) if filename and filename != "~" else filename
   if base == "~":
     return funcname
-  return f"{base}:{lineno}({funcname})"
+  if include_lineno:
+    return f"{base}:{lineno}({funcname})"
+  return f"{base}:{funcname}"
 
 
 def _stats_by_label(stats: pstats.Stats) -> tuple[float, dict[str, tuple[int, int, float, float]]]:
-  """Aggregate pstats entries by basename:lineno(funcname) for stable cross-run comparison."""
+  """Aggregate pstats entries by basename:funcname for stable cross-run comparison across edits."""
   by_label: dict[str, tuple[int, int, float, float]] = {}
   for func_key, (cc, nc, tt, ct, _callers) in stats.stats.items():
-    label = _format_func_label(func_key)
+    label = _format_func_label(func_key, include_lineno=False)
     if label in by_label:
       occ, onc, ott, oct_ = by_label[label]
       by_label[label] = (occ + cc, onc + nc, ott + tt, oct_ + ct)

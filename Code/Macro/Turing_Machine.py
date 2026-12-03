@@ -569,10 +569,13 @@ class Block_Macro_Machine(Macro_Machine):
 
 @total_ordering
 class Backsymbol_Macro_Machine_State:
+  __slots__ = ("base_state", "back_symbol", "_hash")
+
   def __init__(self, base_state, back_symbol):
     assert isinstance(base_state, (Simple_Machine_State, OffsetStartState, Hidden_State)), base_state
     self.base_state = base_state
     self.back_symbol = back_symbol
+    self._hash = None
 
   @property
   def is_embedded_in_tape(self):
@@ -606,7 +609,11 @@ class Backsymbol_Macro_Machine_State:
     )
 
   def __hash__(self):
-    return hash((self.base_state, self.back_symbol))
+    h = self._hash
+    if h is None:
+      h = hash((self.base_state, self.back_symbol))
+      self._hash = h
+    return h
 
 
 class Backsymbol_Macro_Machine(Macro_Machine):

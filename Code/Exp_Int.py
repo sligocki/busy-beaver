@@ -79,9 +79,12 @@ def tex_formula(root: ExpInt | ExpTerm | int) -> str:
   return root_res[0] if root_res else str(root)
 
 
+_SIMPLE_TYPES = (int, Fraction, ConstInt)
+
+
 def is_simple(value) -> bool:
   """Is `value` a "simple" numeric type (integer or Fraction)."""
-  return isinstance(value, (int, Fraction, ConstInt))
+  return type(value) in _SIMPLE_TYPES
 
 
 def try_eval(x: int | NatExpr) -> int | None:
