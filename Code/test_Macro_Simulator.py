@@ -330,12 +330,11 @@ class MacroSimulatorTest(unittest.TestCase):
     self.options.limited_rules = False
     self.options.block_size = 2
     self.options.backsymbol = True
-    self.options.max_steps_in_backsymbol = 250
     self.options.compute_steps = False
     tm = IO.parse_tm("1RB3LB1RZ2RA_2LC3RB1LC2RA_3RB1LB3LC2RC")
 
     machine = Turing_Machine.Block_Macro_Machine(tm, 2)
-    machine = Turing_Machine.Backsymbol_Macro_Machine(machine, max_sim_steps_per_symbol=250)
+    machine = Turing_Machine.Backsymbol_Macro_Machine(machine)
     sim_chunked = Simulator.Simulator(machine, self.options)
     proof_start_total = None
     proof_prover_loops = 0

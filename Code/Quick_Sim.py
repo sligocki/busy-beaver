@@ -108,21 +108,20 @@ def run(machine, block_size, back, options):
     print("Reason:", io_pb2.InfReason.Name(sim.inf_reason))
     print("Quasihalt:")
     print(bb_status.quasihalt_status)
-  elif sim.op_state == Turing_Machine.OVER_STEPS_IN_MACRO:
-    print()
-    print("Over base steps in a single Macro step")
-    print("Info:", sim.op_details)
   elif sim.op_state == Turing_Machine.EXPRESSION_TOO_COMPLEX:
     print()
     print("Expression too complex")
     print("Info:", sim.op_details[0] if sim.op_details else "")
   elif sim.op_state == Turing_Machine.OVER_LOOPS:
     print()
-    delta_loop, remaining_loops = sim.op_details
-    print(
-      "Maximum number of loops (%d) would be exceeded (used %d, proof needs %d)"
-      % (options.max_loops, sim.total_loops, delta_loop)
-    )
+    if len(sim.op_details) == 2:
+      delta_loop, remaining_loops = sim.op_details
+      print(
+        "Maximum number of loops (%d) would be exceeded (used %d, proof needs %d)"
+        % (options.max_loops, sim.total_loops, delta_loop)
+      )
+    else:
+      print("Maximum number of loops (%d) reached (%d loops)" % (options.max_loops, sim.total_loops))
   elif options.max_loops and sim.total_loops >= options.max_loops:
     print()
     if sim.total_loops == options.max_loops:

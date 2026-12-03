@@ -27,7 +27,6 @@ class TestAck34(unittest.TestCase):
         self.print_loops = 0
         self.max_loops = 25000
         self.verbose_prefix = ""
-        self.max_steps_in_backsymbol = 250
         self.limited_rules = False
         self.allow_collatz = False
         self.max_prover_configs = 100000
@@ -35,7 +34,7 @@ class TestAck34(unittest.TestCase):
     options = Options()
 
     machine = Turing_Machine.Block_Macro_Machine(tm, options.block_size)
-    machine = Turing_Machine.Backsymbol_Macro_Machine(machine, max_sim_steps_per_symbol=options.max_steps_in_backsymbol)
+    machine = Turing_Machine.Backsymbol_Macro_Machine(machine)
     sim = Simulator.Simulator(machine, options)
 
     # Run for up to 25000 total loops
@@ -61,14 +60,13 @@ class TestAck34(unittest.TestCase):
         self.print_loops = 0
         self.max_loops = 100000
         self.verbose_prefix = ""
-        self.max_steps_in_backsymbol = 1000
         self.limited_rules = False
         self.allow_collatz = False
         self.max_prover_configs = 100000
 
     options = Options()
     machine = Turing_Machine.Block_Macro_Machine(tm, options.block_size)
-    machine = Turing_Machine.Backsymbol_Macro_Machine(machine, max_sim_steps_per_symbol=options.max_steps_in_backsymbol)
+    machine = Turing_Machine.Backsymbol_Macro_Machine(machine)
     sim = Simulator.Simulator(machine, options)
     sim.loop_seek(options.max_loops)
     self.assertEqual(sim.op_state, Turing_Machine.HALT)
@@ -91,14 +89,13 @@ class TestAck34(unittest.TestCase):
         self.print_loops = 0
         self.max_loops = 10000
         self.verbose_prefix = ""
-        self.max_steps_in_backsymbol = 1000
         self.limited_rules = False
         self.allow_collatz = False
         self.max_prover_configs = 100000
 
     options = Options()
     machine = Turing_Machine.Block_Macro_Machine(tm, options.block_size)
-    machine = Turing_Machine.Backsymbol_Macro_Machine(machine, max_sim_steps_per_symbol=options.max_steps_in_backsymbol)
+    machine = Turing_Machine.Backsymbol_Macro_Machine(machine)
     sim = Simulator.Simulator(machine, options)
     sim.loop_seek(options.max_loops)
     self.assertEqual(sim.op_state, Turing_Machine.HALT)

@@ -205,7 +205,7 @@ class TestBigInterval(unittest.TestCase):
     bi_t15 = score_expr.to_BigInterval()
     self.assertEqual(bi_t15.approx_str(), "[10↑↑15, 10↑↑16]")
 
-  def _run_tm_nonzeros_bi(self, tm_or_path, block_size, max_loops=0, max_steps_back=1000):
+  def _run_tm_nonzeros_bi(self, tm_or_path, block_size, max_loops=0):
     parser = optparse.OptionParser()
     Simulator.add_option_group(parser)
     opts, _ = parser.parse_args(["-l", "max"])
@@ -216,7 +216,7 @@ class TestBigInterval(unittest.TestCase):
       root = os.path.normpath(os.path.join(os.path.dirname(__file__), os.pardir))
       tm = IO.get_tm(os.path.join(root, tm_or_path))
     m = Turing_Machine.Block_Macro_Machine(tm, block_size)
-    m = Turing_Machine.Backsymbol_Macro_Machine(m, max_sim_steps_per_symbol=max_steps_back)
+    m = Turing_Machine.Backsymbol_Macro_Machine(m)
     sim = Simulator.Simulator(m, opts)
     if max_loops:
       sim.loop_seek(max_loops)
@@ -238,7 +238,7 @@ class TestBigInterval(unittest.TestCase):
     bi_green = self._run_tm_nonzeros_bi("Machines/11x2-Green", 2)
     self.assertEqual(bi_green.approx_str(), "[10↑↑↑ 10^15, 10↑↑↑ 10^16]")
 
-    bi_ack = self._run_tm_nonzeros_bi("1RB3LB1RZ2RA_2LC3RB1LC2RA_3RB1LB3LC2RC", 2, max_loops=21000, max_steps_back=250)
+    bi_ack = self._run_tm_nonzeros_bi("1RB3LB1RZ2RA_2LC3RB1LC2RA_3RB1LB3LC2RC", 2, max_loops=21000)
     self.assertFalse(bi_ack.is_wide())
     self.assertGreaterEqual(len(bi_ack.lower.args), 4)
     self.assertEqual(len(bi_ack.lower.args), len(bi_ack.upper.args))
@@ -455,8 +455,7 @@ class TestBigInterval(unittest.TestCase):
     # propagate lower bounds through _tower_lower instead of collapsing to start_val.
     tm = IO.parse_tm("1RB0RA_1LC1LF_1RD0LB_1RA1LE_1RZ0LC_1RG1LD_0RG0RF")
     m = Turing_Machine.Backsymbol_Macro_Machine(
-      Turing_Machine.Block_Macro_Machine(tm, 6, max_sim_steps_per_symbol=100_000),
-      max_sim_steps_per_symbol=1_000,
+      Turing_Machine.Block_Macro_Machine(tm, 6),
     )
     opts = Simulator.create_default_options()
     opts.prover_level = Proof_System.ProverLevel.ITERATED

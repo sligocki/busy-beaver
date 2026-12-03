@@ -20,7 +20,7 @@ from Macro.Turing_Machine import (
   HALT,
   INF_REPEAT,
   LEFT,
-  OVER_STEPS_IN_MACRO,
+  OVER_LOOPS,
   RIGHT,
   RUNNING,
   UNDEFINED,
@@ -176,7 +176,7 @@ class CPSSim:
       old_config.window,
       old_config.pos,
       old_config.dir,
-      max_loops=max_steps,
+      loop_budget=max_steps,
     )
 
     if trans.condition == RUNNING:
@@ -265,7 +265,7 @@ class CPSSim:
       return f"{old_config}  --({trans.num_base_steps:3d})-->  {new_config}"
     elif trans.condition == INF_REPEAT:
       return f"{old_config}  -->  (Infinite Loop)"
-    elif trans.condition == OVER_STEPS_IN_MACRO:
+    elif trans.condition == OVER_LOOPS:
       return f"{old_config}  --({trans.num_base_steps:3d})-->  (Over Max Steps)"
     else:
       assert trans.condition in (HALT, UNDEFINED)

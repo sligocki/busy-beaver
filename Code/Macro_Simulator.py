@@ -239,12 +239,6 @@ def simulate_machine(
     elif sim.op_state in (Turing_Machine.RUNNING, Turing_Machine.OVER_LOOPS):
       sim_info.result.unknown_info.over_loops.num_loops = sim.total_loops
 
-    elif sim.op_state == Turing_Machine.OVER_STEPS_IN_MACRO:
-      over_steps_in_macro_info = sim_info.result.unknown_info.over_steps_in_macro
-      over_steps_in_macro_info.macro_symbol = str(sim.tape.get_top_symbol())
-      over_steps_in_macro_info.macro_state = str(sim.state)
-      over_steps_in_macro_info.macro_dir_is_right = sim.dir == Turing_Machine.RIGHT
-
     elif sim.op_state == Turing_Machine.EXPRESSION_TOO_COMPLEX:
       over_expr_info = sim_info.result.unknown_info.over_expression_too_complex
       over_expr_info.detail = str(sim.op_details[0]) if sim.op_details else ""
