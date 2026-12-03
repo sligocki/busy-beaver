@@ -188,9 +188,9 @@ Transition table:
 
     orig_get_trans = b_tm.get_trans_object
 
-    def expire_and_get_trans(*args):
+    def expire_and_get_trans(*args, **kwargs):
       tm.time_limit.expire()
-      return orig_get_trans(*args)
+      return orig_get_trans(*args, **kwargs)
 
     b_tm.get_trans_object = expire_and_get_trans
 

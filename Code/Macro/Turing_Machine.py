@@ -150,13 +150,26 @@ class Transition:
     )
 
 
-def sim_limited(tm, state, start_tape, pos: int, dir: Dir, max_loops: int) -> Transition:
+def sim_limited(
+  tm,
+  state,
+  start_tape,
+  pos: int,
+  dir: Dir,
+  max_loops: int | None = None,
+  loop_budget: int | None = None,
+) -> tuple[Transition, int]:
   """Simulate TM on a limited tape segment.
-  Can detect HALT and INF_REPEAT. Used by Macro Machines."""
+  Can detect HALT and INF_REPEAT. Used by Macro Machines.
+
+  Returns `(transition, num_loops)` where `num_loops` is the number of steps
+  simulated directly by this call (excluding any inner macro-machine eval loops).
+  """
   # num_base_steps in the bottom level Simple_Machine.
   num_base_steps = 0
   # num_loops is the # steps simulated in this function.
   num_loops = 0
+  start_inner_loops = tm.total_eval_loops
   tape = list(start_tape)
   states_last_seen = {}
 
@@ -174,12 +187,26 @@ def sim_limited(tm, state, start_tape, pos: int, dir: Dir, max_loops: int) -> Tr
       condition_details = (pos,)
       break
 
+    used_loops = num_loops + (tm.total_eval_loops - start_inner_loops)
+    if loop_budget is not None and used_loops >= loop_budget:
+      condition = OVER_LOOPS
+      condition_details = (used_loops,)
+      break
+
+    child_budget = None if loop_budget is None else loop_budget - used_loops
     symbol = tape[pos]
-    trans = tm.get_trans_object(symbol, state, dir)
-    for state, base_last_seen in trans.states_last_seen.items():
-      states_last_seen[state] = num_base_steps + base_last_seen
+    trans = tm.get_trans_object(symbol, state, dir, loop_budget=child_budget)
+    for s, base_last_seen in trans.states_last_seen.items():
+      states_last_seen[s] = num_base_steps + base_last_seen
     num_base_steps += trans.num_base_steps
     num_loops += 1
+
+    if trans.condition in (OVER_LOOPS, OVER_STEPS_IN_MACRO, TIME_OUT):
+      # Inner macro machine hit a budget/timeout before producing a valid move.
+      condition = trans.condition
+      condition_details = trans.condition_details
+      break
+
     tape[pos] = trans.symbol_out
     state = trans.state_out
     dir = trans.dir_out
@@ -202,12 +229,6 @@ def sim_limited(tm, state, start_tape, pos: int, dir: Dir, max_loops: int) -> Tr
       old_config = (state, dir, pos, list(tape))
       next_config_save *= 2
 
-    if num_loops > max_loops:
-      # Simulation ran too long, we give up.
-      condition = OVER_STEPS_IN_MACRO
-      condition_details = (num_loops,)
-      break
-
     if trans.condition != RUNNING:
       # Base machine stopped running (HALT, INF_REPEAT, etc.)
       condition = trans.condition
@@ -220,17 +241,32 @@ def sim_limited(tm, state, start_tape, pos: int, dir: Dir, max_loops: int) -> Tr
       condition_details = tuple()
       break
 
-  return Transition(
-    condition=condition,
-    condition_details=condition_details,
-    # NOTE: We return the tape as `symbol_out` which is roughly right for
-    # Block_Macro_Machine, but Backsymbol_Macro_Machine will need to modify
-    # this and state_out.
-    symbol_out=tape,
-    state_out=state,
-    dir_out=dir,
-    num_base_steps=num_base_steps,
-    states_last_seen=states_last_seen,
+    if max_loops is not None and num_loops >= max_loops:
+      # Per-symbol cap reached (legacy / explicit override).
+      condition = OVER_STEPS_IN_MACRO
+      condition_details = (num_loops,)
+      break
+
+    used_loops = num_loops + (tm.total_eval_loops - start_inner_loops)
+    if loop_budget is not None and used_loops >= loop_budget:
+      condition = OVER_LOOPS
+      condition_details = (used_loops,)
+      break
+
+  return (
+    Transition(
+      condition=condition,
+      condition_details=condition_details,
+      # NOTE: We return the tape as `symbol_out` which is roughly right for
+      # Block_Macro_Machine, but Backsymbol_Macro_Machine will need to modify
+      # this and state_out.
+      symbol_out=tape,
+      state_out=state,
+      dir_out=dir,
+      num_base_steps=num_base_steps,
+      states_last_seen=states_last_seen,
+    ),
+    num_loops,
   )
 
 
@@ -243,12 +279,16 @@ class Turing_Machine:
     Constants: init_symbol, init_state, and init_dir, num_states, num_symbols
   """
 
+  @property
+  def total_eval_loops(self) -> int:
+    return 0
+
   # TODO: Deprecate
   def get_transition(self, symbol_in, state_in, dir_in):
     """Returns legacy tuple for now."""
     return self.get_trans_object(symbol_in, state_in, dir_in).to_legacy_tuple()
 
-  def get_trans_object(self, symbol_in, state_in, dir_in) -> Transition:
+  def get_trans_object(self, symbol_in, state_in, dir_in, loop_budget=None) -> Transition:
     """Returns Transition object."""
     return NotImplemented
 
@@ -346,7 +386,7 @@ class Simple_Machine(Turing_Machine):
     self.init_state = Simple_Machine_State(0)
     self.time_limit = TimeLimit()
 
-  def get_trans_object(self, symbol_in, state_in, dir_in=None) -> Transition:
+  def get_trans_object(self, symbol_in, state_in, dir_in=None, loop_budget=None) -> Transition:
     # Note: Simple_Machine ignores dir_in.
     return self.trans_table[state_in][symbol_in]
 
@@ -509,7 +549,7 @@ class Block_Macro_Machine(Macro_Machine):
 
   MAX_TTABLE_CELLS = 100000
 
-  def __init__(self, base_machine, block_size, offset=None, max_sim_steps_per_symbol=10_000):
+  def __init__(self, base_machine, block_size, offset=None, max_sim_steps_per_symbol=None):
     assert block_size > 0
     self.block_size = block_size
     self.base_machine = base_machine
@@ -533,6 +573,11 @@ class Block_Macro_Machine(Macro_Machine):
     self.max_cells = Block_Macro_Machine.MAX_TTABLE_CELLS
     self.max_sim_steps_per_symbol = max_sim_steps_per_symbol
     self.time_limit = base_machine.time_limit
+    self.num_eval_loops = 0
+
+  @property
+  def total_eval_loops(self) -> int:
+    return self.num_eval_loops + self.base_machine.total_eval_loops
 
   def eval_symbol(self, macro_symbol):
     return sum(map(self.base_machine.eval_symbol, macro_symbol))
@@ -543,14 +588,17 @@ class Block_Macro_Machine(Macro_Machine):
   def list_base_states(self):
     return self.base_machine.list_base_states()
 
-  def get_trans_object(self, *args) -> Transition:
+  def get_trans_object(self, *args, loop_budget=None) -> Transition:
     if args not in self.trans_table:
       if len(self.trans_table) >= self.max_cells:
         self.trans_table.clear()
-      self.trans_table[args] = self.eval_trans(*args)
+      trans = self.eval_trans(*args, loop_budget=loop_budget)
+      if trans.condition not in (OVER_LOOPS, OVER_STEPS_IN_MACRO, TIME_OUT):
+        self.trans_table[args] = trans
+      return trans
     return self.trans_table[args]
 
-  def eval_trans(self, macro_symbol_in, macro_state_in, macro_dir_in):
+  def eval_trans(self, macro_symbol_in, macro_state_in, macro_dir_in, loop_budget=None):
     # One-off check for dealing with initial offset.
     if isinstance(macro_state_in, OffsetStartState):
       pos = macro_state_in.offset
@@ -562,14 +610,16 @@ class Block_Macro_Machine(Macro_Machine):
       assert macro_dir_in == LEFT, macro_dir_in
       pos = self.block_size - 1
 
-    trans = sim_limited(
+    trans, eval_loops = sim_limited(
       self.base_machine,
       state=macro_state_in,
       dir=macro_dir_in,
       start_tape=macro_symbol_in,
       pos=pos,
       max_loops=self.max_sim_steps_per_symbol,
+      loop_budget=loop_budget,
     )
+    self.num_eval_loops += eval_loops
 
     # Convert symbol into the correct format.
     if trans.condition != RUNNING:
@@ -626,7 +676,7 @@ class Backsymbol_Macro_Machine_State:
 class Backsymbol_Macro_Machine(Macro_Machine):
   MAX_TTABLE_CELLS = 100000
 
-  def __init__(self, base_machine, max_sim_steps_per_symbol=1_000):
+  def __init__(self, base_machine, max_sim_steps_per_symbol=None):
     self.base_machine = base_machine
     self.num_states = base_machine.num_states
     self.num_symbols = base_machine.num_symbols
@@ -642,6 +692,11 @@ class Backsymbol_Macro_Machine(Macro_Machine):
     self.max_cells = Backsymbol_Macro_Machine.MAX_TTABLE_CELLS
     self.max_sim_steps_per_symbol = max_sim_steps_per_symbol
     self.time_limit = base_machine.time_limit
+    self.num_eval_loops = 0
+
+  @property
+  def total_eval_loops(self) -> int:
+    return self.num_eval_loops + self.base_machine.total_eval_loops
 
   def eval_symbol(self, symbol):
     return self.base_machine.eval_symbol(symbol)
@@ -654,14 +709,17 @@ class Backsymbol_Macro_Machine(Macro_Machine):
   def list_base_states(self):
     return self.base_machine.list_base_states()
 
-  def get_trans_object(self, *args) -> Transition:
+  def get_trans_object(self, *args, loop_budget=None) -> Transition:
     if args not in self.trans_table:
       if len(self.trans_table) >= self.max_cells:
         self.trans_table.clear()
-      self.trans_table[args] = self.eval_trans(*args)
+      trans = self.eval_trans(*args, loop_budget=loop_budget)
+      if trans.condition not in (OVER_LOOPS, OVER_STEPS_IN_MACRO, TIME_OUT):
+        self.trans_table[args] = trans
+      return trans
     return self.trans_table[args]
 
-  def eval_trans(self, macro_symbol_in, macro_state_in, macro_dir_in):
+  def eval_trans(self, macro_symbol_in, macro_state_in, macro_dir_in, loop_budget=None):
     if macro_dir_in == RIGHT:
       tape = [macro_state_in.back_symbol, macro_symbol_in]
       pos = 1
@@ -670,14 +728,16 @@ class Backsymbol_Macro_Machine(Macro_Machine):
       tape = [macro_symbol_in, macro_state_in.back_symbol]
       pos = 0
 
-    trans = sim_limited(
+    trans, eval_loops = sim_limited(
       self.base_machine,
       state=macro_state_in.base_state,
       dir=macro_dir_in,
       start_tape=tape,
       pos=pos,
       max_loops=self.max_sim_steps_per_symbol,
+      loop_budget=loop_budget,
     )
+    self.num_eval_loops += eval_loops
 
     # sim_limited just leaves the final tape in `trans.symbol_out`, we
     # need to split out the backsymbol and printed_symbol ourselves.

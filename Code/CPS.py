@@ -170,7 +170,7 @@ class CPSSim:
     detected infinite or runs too long."""
     max_steps = self.max_steps - self.result.num_steps
     # assert 0 <= old_config.pos < len(old_config.window), str(old_config)
-    trans = Turing_Machine.sim_limited(
+    trans, _ = Turing_Machine.sim_limited(
       self.tm,
       old_config.state,
       old_config.window,

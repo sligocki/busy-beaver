@@ -43,12 +43,6 @@ def add_option_group(parser):
     help="Max tape size to allow. [Default: %default]",
   )
   group.add_option(
-    "--max-steps-per-macro",
-    type=int,
-    default=10_000,
-    help="Maximum base TM steps within one Macro step before giving up. [Default: %default]",
-  )
-  group.add_option(
     "--lin-steps",
     type=int,
     default=127,
@@ -105,11 +99,9 @@ def setup_macromachine(base_tm, options, tm_record):
   machine = base_tm
   # Do not create a 1-Block Macro-Machine (just use base machine)
   if block_size != 1:
-    machine = Turing_Machine.Block_Macro_Machine(
-      machine, block_size, max_sim_steps_per_symbol=options.max_steps_per_macro
-    )
+    machine = Turing_Machine.Block_Macro_Machine(machine, block_size)
   if getattr(options, "backsymbol", True):
-    machine = Turing_Machine.Backsymbol_Macro_Machine(machine, max_sim_steps_per_symbol=options.max_steps_per_macro)
+    machine = Turing_Machine.Backsymbol_Macro_Machine(machine)
 
   return machine, block_size
 

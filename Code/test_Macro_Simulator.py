@@ -48,7 +48,7 @@ class MacroSimulatorTest(unittest.TestCase):
     tm = IO.parse_tm("1RB1RC_0LC1LA_0LD1LB_0RD1RE_1LC0RA")
     tm = Turing_Machine.Backsymbol_Macro_Machine(tm)
     sim = Simulator.Simulator(tm, self.options)
-    sim.loop_run(100)
+    sim.loop_run(150)
     self.assertEqual(sim.op_state, Turing_Machine.INF_REPEAT)
 
   def test_bug_rec_diff(self):
@@ -368,11 +368,35 @@ class MacroSimulatorTest(unittest.TestCase):
     sim = Simulator.Simulator(machine, self.options)
     sim.loop_seek(budget)
     self.assertEqual(sim.op_state, Turing_Machine.OVER_LOOPS)
-    self.assertEqual(sim.total_loops, sim.num_loops + sim.prover.num_loops)
+    self.assertEqual(sim.total_loops, sim.num_loops + sim.prover.num_loops + sim.machine.total_eval_loops)
     self.assertGreater(sim.prover.num_loops, 0)
     self.assertLess(sim.total_loops, budget)
     delta_loop, remaining_loops = sim.op_details
     self.assertGreater(delta_loop, remaining_loops)
+
+  def test_macro_eval_loops_counted_and_budgeted(self):
+    # Verify Block + Backsymbol evaluation loops are counted in total_loops,
+    # respect max_loops budget (returning OVER_LOOPS), and do not poison trans_table.
+    tm = IO.parse_tm("1RB1RD_1LC1RA_1RB1LD_1RE0LC_0LC0RA")
+    block_tm = Turing_Machine.Block_Macro_Machine(tm, 4)
+    back_tm = Turing_Machine.Backsymbol_Macro_Machine(block_tm)
+    sim = Simulator.Simulator(back_tm, self.options)
+
+    # Very tiny max_loops budget should stop inside macro eval with OVER_LOOPS
+    # without caching the incomplete transition.
+    sim.step(max_loops=2)
+    self.assertEqual(sim.op_state, Turing_Machine.OVER_LOOPS)
+    self.assertGreater(back_tm.total_eval_loops, 0)
+    self.assertEqual(len(back_tm.trans_table), 0)
+    self.assertEqual(sim.total_loops, sim.num_loops + sim.prover.num_loops + back_tm.total_eval_loops)
+
+    # Resuming with a larger budget should succeed and populate trans_table cleanly.
+    sim.op_state = Turing_Machine.RUNNING
+    sim.loop_seek(500)
+    self.assertGreater(len(back_tm.trans_table), 0)
+    self.assertGreater(block_tm.num_eval_loops, 0)
+    self.assertGreater(back_tm.num_eval_loops, 0)
+    self.assertEqual(back_tm.total_eval_loops, block_tm.num_eval_loops + back_tm.num_eval_loops)
 
 
 if __name__ == "__main__":

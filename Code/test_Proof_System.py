@@ -1406,7 +1406,7 @@ class ProofSystemTest(unittest.TestCase):
     self.options.zero_exponents_start = True
 
     sim = Simulator.Simulator(tm, self.options)
-    while sim.op_state == Turing_Machine.RUNNING and sim.total_loops < 200:
+    while sim.op_state == Turing_Machine.RUNNING and sim.total_loops < 300:
       sim.step()
 
     self.assertIn(0, sim.prover.rules)

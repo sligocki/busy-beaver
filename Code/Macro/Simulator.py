@@ -159,8 +159,8 @@ class Simulator:
 
   @property
   def total_loops(self) -> int:
-    """Total simulation loops including proof-system simulation loops."""
-    return self.num_loops + (self.prover.num_loops if self.prover else 0)
+    """Total simulation loops including proof-system and macro-table evaluation loops."""
+    return self.num_loops + (self.prover.num_loops if self.prover else 0) + self.machine.total_eval_loops
 
   def loop_run(self, loops, max_loops=None):
     """Loop through the step algorithm until total_loops advances by `loops`."""
@@ -299,8 +299,9 @@ class Simulator:
         return
     # Get current symbol
     cur_symbol = self.tape.get_top_symbol()
-    # Lookup TM transition rule
-    trans = self.machine.get_trans_object(cur_symbol, self.state, self.dir)
+    # Lookup TM transition rule (sharing remaining loop budget with macro-table evaluation)
+    loop_budget = max(0, max_loops - self.total_loops) if max_loops else None
+    trans = self.machine.get_trans_object(cur_symbol, self.state, self.dir, loop_budget=loop_budget)
     self.op_state = trans.condition
     self.op_details = trans.condition_details
     # Apply transition
@@ -403,6 +404,7 @@ class Simulator:
     if self.prover:
       print(template("Outer:", None, self.num_loops, use_big_interval=self.use_big_interval))
       print(template("Prover:", None, self.prover.num_loops, use_big_interval=self.use_big_interval))
+    print(template("Base:", None, self.machine.total_eval_loops, use_big_interval=self.use_big_interval))
     print(template("Macro:", self.steps_from_macro, self.num_macro_moves, use_big_interval=self.use_big_interval))
     print(template("Chain:", self.steps_from_chain, self.num_chain_moves, use_big_interval=self.use_big_interval))
     if self.prover:
