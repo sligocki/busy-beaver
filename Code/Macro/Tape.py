@@ -21,6 +21,20 @@ def reverse(in_list):
   return reversed_in_list
 
 
+def _is_parenthesized(s: str) -> bool:
+  if not (s.startswith("(") and s.endswith(")")):
+    return False
+  depth = 0
+  for i, ch in enumerate(s):
+    if ch == "(":
+      depth += 1
+    elif ch == ")":
+      depth -= 1
+      if depth == 0:
+        return i == len(s) - 1
+  return False
+
+
 class Repeated_Symbol:
   """Slice of tape with repetitions."""
 
@@ -50,7 +64,7 @@ class Repeated_Symbol:
       self.num,
       max_chars=0 if full_reps else 100,
     )
-    if num_str.startswith("~") or " " in num_str:
+    if (num_str.startswith("~") or " " in num_str) and not _is_parenthesized(num_str):
       num_str = f"({num_str})"
 
     if html_format:

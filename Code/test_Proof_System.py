@@ -597,7 +597,7 @@ class ProofSystemTest(unittest.TestCase):
     self.assertIn("  Loops: ", output)
     self.assertIn("  Steps: ", output)
     expected_total_loops = 42 + 1 + prover.num_loops + tm.total_eval_loops
-    self.assertIn(f"  Proven at: {expected_total_loops:_} loops\n", output)
+    self.assertIn(f"  Proven at: {expected_total_loops}\n", output)
     self.assertNotIn("  Steps: (", output)
     self.assertNotIn("** Testing new rule **", output)
     self.assertNotIn("++ Applying Rule ++", output)
