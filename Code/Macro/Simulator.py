@@ -17,7 +17,7 @@ from Exp_Int import ExpIntGaveUp
 import Features
 import Iterated_Expression
 from Iterated_Expression import IteratedExprGaveUp
-from NatExpr import approx_and_full_str
+from NatExpr import approx_and_full_str, cmp_expr
 from Macro import Proof_System, Tape, Turing_Machine
 from Macro.Turing_Machine import LEFT, RIGHT
 
@@ -114,9 +114,9 @@ class Simulator:
       is_base_simulator and bool(self.prover) and getattr(options, "only_record_configs", False)
     )
     self.on_record_span = None
-    self._cur_tape_size = self.tape.get_macro_size() if init_tape else 0
-    self._max_tape_size = self._cur_tape_size
-    self._max_effective_tape_size = (self._cur_tape_size + self._backsymbol_extra()) if init_tape else 0
+    # Finite macro-cell span (get_max_span() scales by block_size).
+    self._cur_span = self.tape.get_macro_size() if init_tape else 0
+    self._max_span = self._cur_span
     self._last_step_was_record = False
 
     # Stats
@@ -198,31 +198,31 @@ class Simulator:
       return 0
     return 1
 
-  def _update_tape_size_record(self, delta=None, recompute=False):
-    """Update tracked finite macro cell count and flag new record-breaking sizes."""
+  def _update_span(self, delta=None, recompute=False):
+    """Update tracked finite macro span and flag new record-breaking spans."""
     if not self.is_base_simulator:
       return
     if recompute:
-      new_size = self.tape.get_macro_size()
-      grew = new_size > self._cur_tape_size
-      self._cur_tape_size = new_size
+      new_span = self.tape.get_macro_size()
+      grew = cmp_expr(new_span, self._cur_span) >= 0
+      self._cur_span = new_span
     elif delta is not None:
       if delta:
         try:
-          self._cur_tape_size += delta
+          self._cur_span += delta
         except ExpIntGaveUp:
-          self._cur_tape_size = self.tape.get_macro_size()
+          self._cur_span = self.tape.get_macro_size()
       grew = delta > 0
     else:
       return
-    if grew and self._cur_tape_size > self._max_tape_size:
-      self._max_tape_size = self._cur_tape_size
-      if self.only_record_configs:
-        self._last_step_was_record = True
-    if grew or self._max_effective_tape_size == 0:
-      eff_size = self._cur_tape_size + self._backsymbol_extra()
-      if eff_size > self._max_effective_tape_size:
-        self._max_effective_tape_size = eff_size
+    if grew or self._max_span == 0:
+      extra = self._backsymbol_extra()
+      eff_span = self._cur_span + extra if extra else self._cur_span
+      c = cmp_expr(eff_span, self._max_span)
+      if c >= 0:
+        self._max_span = eff_span
+        if self.only_record_configs and c > 0:
+          self._last_step_was_record = True
         if self.on_record_span is not None:
           self.on_record_span(self)
 
@@ -279,7 +279,7 @@ class Simulator:
             )
 
         self.tape = prover_result.new_tape
-        self._update_tape_size_record(recompute=True)
+        self._update_span(recompute=True)
         self.num_rule_moves += 1
         if prover_result.num_base_steps is None:
           self.cancel_step_counting()
@@ -327,7 +327,7 @@ class Simulator:
         self.inf_recur_states = list(trans.states_last_seen.keys())
         return
       if self.is_base_simulator and absorbed_to_inf:
-        self._update_tape_size_record(delta=-num_reps)
+        self._update_span(delta=-num_reps)
       if self.min_untouched_prefix is not None:
         back_dir = Turing_Machine.other_dir(self.dir)
         self.min_untouched_prefix[back_dir] = min(
@@ -360,8 +360,8 @@ class Simulator:
       self.tape.apply_single_move(trans.symbol_out, trans.dir_out)
       self.state = trans.state_out
       self.dir = trans.dir_out
-      if self.is_base_simulator and (size_delta or self._max_effective_tape_size == 0):
-        self._update_tape_size_record(delta=size_delta)
+      if self.is_base_simulator and (size_delta or self._max_span == 0):
+        self._update_span(delta=size_delta)
       if self.min_untouched_prefix is not None:
         back_dir = Turing_Machine.other_dir(self.dir)
         self.min_untouched_prefix[back_dir] = min(
@@ -389,7 +389,7 @@ class Simulator:
   def get_max_span(self):
     """Get maximum base-symbol tape span reached during simulation."""
     bs = Turing_Machine.block_size(self.machine.init_symbol)
-    return self._max_effective_tape_size if bs == 1 else bs * self._max_effective_tape_size
+    return self._max_span if bs == 1 else bs * self._max_span
 
   def print_self(self):
     self.print_steps()
