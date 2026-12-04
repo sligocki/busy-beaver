@@ -25,15 +25,23 @@ def get_var_levels(value) -> dict:
   return getattr(value, "var_levels", _EMPTY_VAR_LEVELS)
 
 
+_SMALL_BI_MAX = 256
+_SMALL_BI_CACHE: tuple[BigInterval, ...] = tuple(BigInterval(i) for i in range(_SMALL_BI_MAX + 1))
+
+
 def to_BigInterval(value, env=None):
   """Convert a BigInterval, NatExpr, Variable, or int into a BigInterval iteratively."""
 
   def resolve_leaf(v):
-    if isinstance(v, BigInterval):
+    t = type(v)
+    if t is BigInterval:
       return v
-    if isinstance(v, ConstInt):
-      return BigInterval(v.val)
-    if is_scalar(v):
+    if t is int:
+      return _SMALL_BI_CACHE[v] if 0 <= v <= _SMALL_BI_MAX else BigInterval(v)
+    if t is ConstInt:
+      iv = v.val
+      return _SMALL_BI_CACHE[iv] if 0 <= iv <= _SMALL_BI_MAX else BigInterval(iv)
+    if t in _SCALAR_TYPES:
       return BigInterval(v)
     return None
 

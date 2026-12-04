@@ -166,8 +166,15 @@ def knuth10_ge(val_expr, target_args: list[int]) -> bool:
     if u[0] == 2 and type(u[1]) is int:
       if len(target_args) >= 3 and u[1] < 1000:
         return False
-      if len(target_args) == 2 and u[1] + 1 < target_args[1] and isinstance(u[2], (int, float)) and u[2] < 1e100:
-        return False
+      if len(target_args) == 2 and isinstance(u[2], (int, float)):
+        t_a0, t_a1 = target_args[0], target_args[1]
+        if u[1] < t_a1 and u[2] < 1e100 and t_a0 >= 1000:
+          return False
+        if u[1] == t_a1:
+          if t_a1 == 1 and u[2] + 10 < t_a0:
+            return False
+          if t_a1 >= 2 and u[2] * 2 + 100 < t_a0:
+            return False
   try:
     bi = to_BigInterval(val_expr)
     return bi.lower >= Knuth10(*target_args)

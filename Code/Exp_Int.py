@@ -287,9 +287,20 @@ class ExpTerm:
     if k > 1:
       self.base = n
       self.exponent *= k
-    while self.coef % self.base == 0:
-      self.coef //= self.base
-      self.exponent += 1
+    base = self.base
+    coef = self.coef
+    if base == 2:
+      if (coef & 1) == 0:
+        shift = (coef & -coef).bit_length() - 1
+        self.coef = coef >> shift
+        self.exponent += shift
+    elif coef % base == 0:
+      shift = 0
+      while coef % base == 0:
+        coef //= base
+        shift += 1
+      self.coef = coef
+      self.exponent += shift
 
   def eval(self):
     self.is_const = is_const(self.exponent)
@@ -757,7 +768,11 @@ class ExpInt(NatExpr):
     summand t_j satisfies |t_j| <= (1 / (2 * M)) * p*, where M = len(neg_items).
     If proven, sum(|t_j|) <= p* / 2, so pos_sum - neg_sum >= p* / 2.
     """
-    p_star, p_star_bi = max(pos_items, key=lambda item: cmp_to_key(_cmp_abs_exp_terms)(item[0]))
+    if len(pos_items) == 1:
+      p_star, p_star_bi = pos_items[0]
+    else:
+      p_star = _max_exp_term([item[0] for item in pos_items])
+      p_star_bi = next(bi for t, bi in pos_items if t is p_star)
     if not (isinstance(p_star.coef, int) and p_star.coef > 0 and p_star.base >= 2):
       return None
 
@@ -848,6 +863,8 @@ class ExpInt(NatExpr):
     return lvls
 
   def normalize(self):
+    if self.denom == 1:
+      return
     common = gcd(self.const, self.denom)
     # Force denominator to be positive
     common = abs(common) * sign(self.denom)

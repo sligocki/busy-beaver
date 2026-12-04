@@ -35,6 +35,7 @@ _GK_10_CACHE: dict[tuple[int, int, bool], Knuth10] = {}
 
 
 class Knuth10:
+  __slots__ = ("args",)
   BASE = 10
   # a0 in [C, 10^C)
   C = 1000
@@ -43,10 +44,13 @@ class Knuth10:
   MAX_A = C - 3
 
   def __init__(self, *args):
-    self.args = list(args)
-    while len(self.args) > 1 and self.args[-1] == 0:
-      self.args.pop()
-    self.args = tuple(self.args)
+    if len(args) > 1 and args[-1] == 0:
+      end = len(args)
+      while end > 1 and args[end - 1] == 0:
+        end -= 1
+      self.args = args[:end]
+    else:
+      self.args = args
 
   @classmethod
   def lower_bound_from_int(cls, x: float) -> Knuth10:
@@ -286,12 +290,19 @@ class Knuth10:
 
 
 class BigInterval:
+  __slots__ = ("lower", "upper")
+
   def __init__(self, lower, upper=None):
     if upper is None:
+      if type(lower) is int and lower < Knuth10.C:
+        k = Knuth10(lower)
+        self.lower: Knuth10 = k
+        self.upper: Knuth10 = k
+        return
       upper = lower
-    if not isinstance(lower, Knuth10):
+    if type(lower) is not Knuth10:
       lower = Knuth10.lower_bound_from_int(int(lower))
-    if not isinstance(upper, Knuth10):
+    if type(upper) is not Knuth10:
       upper = Knuth10.upper_bound_from_int(int(upper))
 
     self.lower: Knuth10 = lower
