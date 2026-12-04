@@ -2248,6 +2248,89 @@ class ProofSystemTest(unittest.TestCase):
     with self.assertRaises(NotImplementedError):
       Proof_System.series_sum(ke**4, k, 5)
 
+  def test_early_abort_and_structural_fail_cache_multi_neg_diff(self):
+    import copy
+
+    tm = IO.parse_tm("1RB3LA1LA1RA1RA_2LB2RA---4RB1LB")
+    macro_tm = Turing_Machine.Backsymbol_Macro_Machine(tm)
+    options = copy.copy(self.options)
+    options.prover_level = Proof_System.MAX_PROVER_LEVEL
+    options.limited_rules = True
+    sim = Simulator.Simulator(macro_tm, options)
+    sim.loop_run(2_000, max_loops=2_000)
+
+    # Both Rule 0 (two decreasing vars) and Rule 1 (depth-2 meta rule using Rule 0)
+    # should still be proven.
+    self.assertEqual(sim.prover.num_rules, 2)
+    self.assertEqual(sim.prover.num_meta_diff_rules, 1)
+    # Structural failures on the 7-loop cycle should abort early and be cached
+    # (at most 7 failures, one per stripped config in the 7-loop cycle).
+    self.assertLessEqual(sim.prover.num_failed_proofs, 7)
+    self.assertLess(sim.prover.num_loops, 100)
+    self.assertEqual(sim.prover.last_prove_fail_reason, Proof_System.MULTI_NEG_DIFF)
+    self.assertGreater(len(sim.prover._structural_fail_delta_loops), 0)
+
+  def test_apply_diff_rule_checks_all_blocks_before_structural_fail(self):
+    state_A = Turing_Machine.Simple_Machine_State(0)
+    a_expr = Algebraic_Expression.Expression_from_string("(a+3)")
+    b_expr = Algebraic_Expression.Expression_from_string("(b+5)")
+
+    init_tape = Tape.Chain_Tape()
+    init_tape.init(0, Turing_Machine.RIGHT, self.options)
+    init_tape.tape[0] = [Tape.Repeated_Symbol(0, InfNat()), Tape.Repeated_Symbol(1, a_expr)]
+    init_tape.tape[1] = [Tape.Repeated_Symbol(0, InfNat()), Tape.Repeated_Symbol(2, b_expr), Tape.Repeated_Symbol(3, 2)]
+
+    diff_tape = Tape.Chain_Tape()
+    diff_tape.init(0, Turing_Machine.RIGHT, self.options)
+    diff_tape.tape[0] = [Tape.Repeated_Symbol(0, 0), Tape.Repeated_Symbol(1, -3)]
+    diff_tape.tape[1] = [Tape.Repeated_Symbol(0, 0), Tape.Repeated_Symbol(2, 1), Tape.Repeated_Symbol(3, 0)]
+
+    rule = Proof_System.Diff_Rule(init_tape, diff_tape, state_A, None, 2, 0, depth=1, states_last_seen={})
+    prover = Proof_System.Proof_System(IO.parse_tm("1RB---_---0LA"), self.options, "")
+    prover.frozen = True
+
+    x_expr = Algebraic_Expression.Expression_from_string("(x+10)")
+    y_expr = Algebraic_Expression.Expression_from_string("(y+5)")
+
+    # Later constant block mismatches (3^1 vs 3^2): must return CONST_MISMATCH, not COLLATZ_DIFF.
+    bad_const_tape = Tape.Chain_Tape()
+    bad_const_tape.init(0, Turing_Machine.RIGHT, self.options)
+    bad_const_tape.tape[0] = [Tape.Repeated_Symbol(0, InfNat()), Tape.Repeated_Symbol(1, x_expr)]
+    bad_const_tape.tape[1] = [
+      Tape.Repeated_Symbol(0, InfNat()),
+      Tape.Repeated_Symbol(2, y_expr),
+      Tape.Repeated_Symbol(3, 1),
+    ]
+    ok, res = prover.apply_diff_rule(rule, (state_A, bad_const_tape, 0))
+    self.assertFalse(ok)
+    self.assertEqual(res, Proof_System.CONST_MISMATCH)
+
+    # Later variable block is below min (2 < 5): must return None, not COLLATZ_DIFF.
+    below_min_tape = Tape.Chain_Tape()
+    below_min_tape.init(0, Turing_Machine.RIGHT, self.options)
+    below_min_tape.tape[0] = [Tape.Repeated_Symbol(0, InfNat()), Tape.Repeated_Symbol(1, x_expr)]
+    below_min_tape.tape[1] = [
+      Tape.Repeated_Symbol(0, InfNat()),
+      Tape.Repeated_Symbol(2, 2),
+      Tape.Repeated_Symbol(3, 2),
+    ]
+    ok, res = prover.apply_diff_rule(rule, (state_A, below_min_tape, 0))
+    self.assertFalse(ok)
+    self.assertIsNone(res)
+
+    # All blocks satisfy mins & consts: now it reports COLLATZ_DIFF.
+    good_tape = Tape.Chain_Tape()
+    good_tape.init(0, Turing_Machine.RIGHT, self.options)
+    good_tape.tape[0] = [Tape.Repeated_Symbol(0, InfNat()), Tape.Repeated_Symbol(1, x_expr)]
+    good_tape.tape[1] = [
+      Tape.Repeated_Symbol(0, InfNat()),
+      Tape.Repeated_Symbol(2, y_expr),
+      Tape.Repeated_Symbol(3, 2),
+    ]
+    ok, res = prover.apply_diff_rule(rule, (state_A, good_tape, 0))
+    self.assertFalse(ok)
+    self.assertEqual(res, Proof_System.COLLATZ_DIFF)
+
 
 class TestProverLevelOptions(unittest.TestCase):
   def _parse(self, args, default_prover_level=Proof_System.DEFAULT_PROVER_LEVEL):

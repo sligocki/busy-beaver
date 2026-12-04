@@ -181,6 +181,8 @@ def add_option_group(parser, default_prover_level: ProverLevel = DEFAULT_PROVER_
 
 UNPROVEN_PARITY = "Unproven parity"
 CONST_MISMATCH = "Const_Mismatch"
+MULTI_NEG_DIFF = "Multiple negative diffs for expressions"
+COLLATZ_DIFF = "Collatz diff"
 
 
 def _strip_outer_parens(s: str) -> str:
@@ -899,6 +901,10 @@ class Proof_System:
     # (stripped_config, delta_loop) -> self.num_rules when a rule was proven,
     # to avoid redundant re-proving when no new subrules have been learned.
     self._proven_delta_loops = {}
+    # (stripped_config, delta_loop) -> self.num_rules when proving failed structurally
+    # (e.g. Collatz diff or multiple negative diffs on symbolic expressions), so we
+    # skip re-proving until a new rule is learned.
+    self._structural_fail_delta_loops = {}
 
     # Stats
     self.num_rules = 0
@@ -913,6 +919,9 @@ class Proof_System:
     self.num_failed_proofs = 0
     self.num_loops = 0
     self.last_prove_fail_reason = None
+    # Tracks structural rule-application failures (MULTI_NEG_DIFF / COLLATZ_DIFF)
+    # inside frozen inner provers so _prove_rule can abort early.
+    self.last_apply_structural_fail = None
     # Tracks the highest proof depth of any rule applied during the current inner
     # simulation (used only by frozen inner provers in prove_rule).
     self.max_rule_depth_used = 0
@@ -1009,34 +1018,42 @@ class Proof_System:
         # We see enough of a pattern to try and prove a rule.
         delta_loop = loop_num - past_config.last_loop_num
 
-        # Avoid wasted re-proving if an existing rule already applies and either
-        # cannot be wrapped in a meta-rule (e.g. Collatz rule) or was already
-        # proven for this (stripped_config, delta_loop) with no new rules since.
-        already_proven_same = self._proven_delta_loops.get((stripped_config, delta_loop)) == self.num_rules
-        existing = self._matching_rules_for_config(stripped_config)
-        if existing:
-          preferred = existing if already_proven_same else [r for r in existing if not self._can_use_in_meta_rule(r)]
-          if preferred:
-            res = self._apply_rule_list(preferred, full_config)
-            if res and res.condition != NOTHING_TO_DO:
-              return res
-
-        if remaining_loops is not None and delta_loop > remaining_loops:
-          return ProverResult(OVER_LOOPS, delta_loop=delta_loop, remaining_loops=remaining_loops)
-        rule = self.prove_rule(stripped_config, full_config, delta_loop)
-        if not rule:
-          self.num_failed_proofs += 1
+        if self._structural_fail_delta_loops.get((stripped_config, delta_loop)) == self.num_rules:
+          # Already known to fail structurally (e.g. Collatz or multiple negative
+          # diffs on symbolic expressions) with the current rule set.
+          past_config.last_loop_num = loop_num
         else:
-          rule = self.add_rule(rule, stripped_config)
-          self._proven_delta_loops[(stripped_config, delta_loop)] = self.num_rules
+          # Avoid wasted re-proving if an existing rule already applies and either
+          # cannot be wrapped in a meta-rule (e.g. Collatz rule) or was already
+          # proven for this (stripped_config, delta_loop) with no new rules since.
+          already_proven_same = self._proven_delta_loops.get((stripped_config, delta_loop)) == self.num_rules
+          existing = self._matching_rules_for_config(stripped_config)
+          if existing:
+            preferred = existing if already_proven_same else [r for r in existing if not self._can_use_in_meta_rule(r)]
+            if preferred:
+              res = self._apply_rule_list(preferred, full_config)
+              if res and res.condition != NOTHING_TO_DO:
+                return res
 
-          # Try to apply transition
-          is_good, res = self.apply_rule(rule, full_config)
-          if is_good:
-            result, _ = res
-            rule.num_uses += 1
-            assert isinstance(result, ProverResult), result
-            return result
+          if remaining_loops is not None and delta_loop > remaining_loops:
+            return ProverResult(OVER_LOOPS, delta_loop=delta_loop, remaining_loops=remaining_loops)
+          rule = self.prove_rule(stripped_config, full_config, delta_loop)
+          if not rule:
+            self.num_failed_proofs += 1
+            if self.last_prove_fail_reason in (MULTI_NEG_DIFF, COLLATZ_DIFF):
+              self._structural_fail_delta_loops[(stripped_config, delta_loop)] = self.num_rules
+              past_config.last_loop_num = loop_num
+          else:
+            rule = self.add_rule(rule, stripped_config)
+            self._proven_delta_loops[(stripped_config, delta_loop)] = self.num_rules
+
+            # Try to apply transition
+            is_good, res = self.apply_rule(rule, full_config)
+            if is_good:
+              result, _ = res
+              rule.num_uses += 1
+              assert isinstance(result, ProverResult), result
+              return result
       elif len(self.past_configs) > self.options.max_prover_configs:
         self.past_configs.clear()
 
@@ -1050,9 +1067,11 @@ class Proof_System:
   def _apply_rule_list(self, rules, full_config):
     """Try candidate rules in priority order and apply the first one that matches."""
     has_below_min = False
+    structural_fail = None
     for rule in rules:
       is_good, res = self.apply_rule(rule, full_config)
       if is_good:
+        self.last_apply_structural_fail = None
         result, large_delta = res
         self.max_rule_depth_used = max(self.max_rule_depth_used, rule.depth)
         # Optimization: If we apply a rule and we are not trying to perform
@@ -1068,9 +1087,13 @@ class Proof_System:
       # TODO: When running inside prove_rule (frozen prover), surface CONST_MISMATCH / UNPROVEN_PARITY
       # back to prove_rule so it can specialize variables using the concrete value (x = 0 or parity)
       # and apply the exact same subrules as concrete simulation.
+      if res in (MULTI_NEG_DIFF, COLLATZ_DIFF) and structural_fail is None:
+        structural_fail = res
       if res not in (UNPROVEN_PARITY, CONST_MISMATCH):
         has_below_min = True
 
+    if structural_fail is not None:
+      self.last_apply_structural_fail = structural_fail
     if has_below_min:
       return ProverResult(NOTHING_TO_DO)
     return None
@@ -1193,6 +1216,7 @@ class Proof_System:
     # information for Collatz rules is not lost.
     saved = self.past_configs[stripped_config]
     self.past_configs.clear()
+    self._structural_fail_delta_loops.clear()
     saved.last_loop_num = None
     self.past_configs[stripped_config] = saved
     return rule
@@ -1248,6 +1272,7 @@ class Proof_System:
       gen_sim.prover.past_configs = None
       gen_sim.prover.max_rule_depth_used = 0
       gen_sim.prover.last_rule_var_info = None
+      gen_sim.prover.last_apply_structural_fail = None
       gen_sim.prover.verbose_prefix = gen_sim.verbose_prefix + "  "
 
     # Create a new tape which we will use to simulate general situation.
@@ -1334,8 +1359,19 @@ class Proof_System:
 
       # TODO: Specialize variables using concrete values (x = 0 or parity) if a recursive rule inside
       # gen_sim misses with CONST_MISMATCH or UNPROVEN_PARITY, so gen_sim mirrors concrete simulation.
+      if gen_sim.prover:
+        gen_sim.prover.last_apply_structural_fail = None
       gen_sim.step()
       self.num_loops += 1
+
+      if gen_sim.prover and gen_sim.prover.last_apply_structural_fail is not None:
+        self.last_prove_fail_reason = gen_sim.prover.last_apply_structural_fail
+        if self.verbose:
+          print()
+          self.print_this(f"[PROVER FAILURE] {self.last_prove_fail_reason} **")
+          self.print_this(gen_sim.tape.print_with_state(gen_sim.state))
+          print()
+        return None
 
       if gen_sim.op_state is not Turing_Machine.RUNNING:
         self.last_prove_fail_reason = f"Machine stopped running: {gen_sim.op_state}"
@@ -1866,6 +1902,7 @@ class Proof_System:
     # We keep track because even recursive proofs cannot contain rules
     # with large_deltas.
     large_delta = False
+    structural_fail = None
     for dir in range(2):
       for i, (init_block, diff_block, new_block) in enumerate(
         zip(
@@ -1901,7 +1938,11 @@ class Proof_System:
                 self.print_this("++ Collatz diff ++")
                 self.print_this("From: num_reps = (%r // %r)  + 1" % (init_value[x], -delta_value[x]))
                 self.print_this("")
-              return False, None
+              if structural_fail is None:
+                structural_fail = COLLATZ_DIFF
+              continue
+            if structural_fail is not None:
+              continue
             this_reps, this_final = Rule_Func.Subtract_Func(
               var=x,
               min=init_block.num.const,
@@ -1944,12 +1985,16 @@ class Proof_System:
                 self.print_this("Initial tape:", rule.initial_tape)
                 self.print_this("Rule diff tape:", rule.diff_tape)
                 self.print_this("")
-              return False, None
+              structural_fail = MULTI_NEG_DIFF
+              continue
         elif getattr(init_block.num, "is_inf", False):
           if not getattr(new_block.num, "is_inf", False):
             return False, CONST_MISMATCH
         elif new_block.num != init_block.num or diff_block.num != 0:
           return False, CONST_MISMATCH
+
+    if structural_fail is not None:
+      return False, structural_fail
 
     # If none of the diffs are negative, this will repeat forever.
     if num_reps is None:
@@ -2105,7 +2150,7 @@ class Proof_System:
         if not is_const(cur) and func.has_collatz_decrease:
           if self.verbose:
             self.print_this("++ Collatz diff ++")
-          return False, None
+          return False, COLLATZ_DIFF
         this_reps, this_final = func.max_reps(cur)
         if num_reps is None:
           num_reps = this_reps
@@ -2128,7 +2173,7 @@ class Proof_System:
           # We cannot know which one will run out first, so just give up.
           if self.verbose:
             self.print_this("++ Multiple decreasing exponents for expressions ++")
-          return False, None
+          return False, MULTI_NEG_DIFF
 
     assert always_ge(num_reps, 0), num_reps
     self.last_rule_var_info = {}
