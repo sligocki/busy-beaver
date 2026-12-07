@@ -2113,7 +2113,7 @@ class Proof_System:
           if init_mod > 1:
             try:
               q, rem = divmod(init_value_raw, init_mod)
-            except NotImplementedError:
+            except (NotImplementedError, TypeError):
               reqs = _extract_mod_reqs(init_value_raw, init_mod)
               if reqs:
                 self.last_apply_mod_req = reqs
@@ -2147,7 +2147,7 @@ class Proof_System:
                 min=init_min,
                 const=-delta_value[x],
               ).max_reps(new_block.num)
-            except NotImplementedError:
+            except (NotImplementedError, TypeError):
               reqs = _extract_mod_reqs(new_block.num, -delta_value[x])
               if reqs:
                 self.last_apply_mod_req = reqs
@@ -2347,7 +2347,7 @@ class Proof_System:
           diff_val = cur_val - min_val
           try:
             _, rem = divmod(diff_val, mod_val)
-          except NotImplementedError:
+          except (NotImplementedError, TypeError):
             reqs = _extract_mod_reqs(diff_val, mod_val)
             if reqs:
               self.last_apply_mod_req = reqs
@@ -2381,7 +2381,7 @@ class Proof_System:
           return False, COLLATZ_DIFF
         try:
           this_reps, this_final = func.max_reps(cur)
-        except NotImplementedError:
+        except (NotImplementedError, TypeError):
           reqs = _extract_mod_reqs(cur, func.const)
           if reqs:
             self.last_apply_mod_req = reqs

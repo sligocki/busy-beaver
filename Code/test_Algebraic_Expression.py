@@ -133,6 +133,18 @@ class SystemTest(unittest.TestCase):
     with self.assertRaises(NotImplementedError):
       _ = expr("3 x + 14") % 2
 
+  def test_fraction_constint_interop(self):
+    from fractions import Fraction
+    from NatExpr import ConstInt
+
+    e = (expr("x") - ConstInt(6)) / 2
+    sub = Algebraic_Expression.substitute(expr("2 x + 3") + ConstInt(0), {expr("x").variable(): e})
+    # 2 * ((x - 6) / 2) + 3 = x - 3 (with simplified int coef, not Fraction(1, 1))
+    self.assertEqual(sub, expr("x - 3"))
+    self.assertEqual(type(sub.terms[0].coef), int)
+    self.assertEqual(Fraction(1, 2) * ConstInt(4), Fraction(2, 1))
+    self.assertEqual(ConstInt(4) * Fraction(1, 2), Fraction(2, 1))
+
 
 if __name__ == "__main__":
   unittest.main()

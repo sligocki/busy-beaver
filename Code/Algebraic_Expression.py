@@ -360,9 +360,9 @@ class Expression(NatExpr):
 
   def __add__(self, other):
     if is_expr(other):
-      return Expression(term_sum(self.terms, other.terms), self.const + other.const)
+      return Expression(term_sum(self.terms, other.terms), simp_frac(self.const + other.const))
     else:
-      return Expression(self.terms, self.const + other)
+      return Expression(self.terms, simp_frac(self.const + other))
 
   def __mul__(self, other):
     if is_expr(other):
@@ -370,8 +370,8 @@ class Expression(NatExpr):
     elif other == 0:
       return Expression([], 0)
     else:
-      new_terms = tuple([Term(t.vars, t.coef * other) for t in self.terms])
-      return Expression(new_terms, self.const * other)
+      new_terms = tuple([Term(t.vars, simp_frac(t.coef * other)) for t in self.terms])
+      return Expression(new_terms, simp_frac(self.const * other))
 
   def __pow__(self, power):
     """x^n == x * x^(n-1)"""
@@ -629,8 +629,9 @@ def term_sum(terms1, terms2):
     t1, t2 = terms1[i], terms2[j]
     c = compare_terms(t1, t2)
     if c == 0:  # if t1 == t2
-      if t1.coef + t2.coef != 0:
-        new_terms.append(Term(t1.vars, t1.coef + t2.coef))
+      sum_coef = simp_frac(t1.coef + t2.coef)
+      if sum_coef != 0:
+        new_terms.append(Term(t1.vars, sum_coef))
       i += 1
       j += 1
     elif c < 0:  # if t1 < t2

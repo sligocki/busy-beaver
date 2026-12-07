@@ -490,6 +490,8 @@ class ConstInt(NatExpr):
     if type(other) is int:
       v = self.val + other
       return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
+    if isinstance(other, fractions.Fraction):
+      return self.val + other
     # Note: NatExpr subtypes handle reverse ops
     return NotImplemented
 
@@ -497,6 +499,8 @@ class ConstInt(NatExpr):
     if type(other) is int:
       v = other + self.val
       return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
+    if isinstance(other, fractions.Fraction):
+      return other + self.val
     return NotImplemented
 
   def __sub__(self, other):
@@ -506,12 +510,16 @@ class ConstInt(NatExpr):
     if type(other) is int:
       v = self.val - other
       return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
+    if isinstance(other, fractions.Fraction):
+      return self.val - other
     return NotImplemented
 
   def __rsub__(self, other):
     if type(other) is int:
       v = other - self.val
       return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
+    if isinstance(other, fractions.Fraction):
+      return other - self.val
     return NotImplemented
 
   def __mul__(self, other):
@@ -521,12 +529,16 @@ class ConstInt(NatExpr):
     if type(other) is int:
       v = self.val * other
       return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
+    if isinstance(other, fractions.Fraction):
+      return self.val * other
     return NotImplemented
 
   def __rmul__(self, other):
     if type(other) is int:
       v = other * self.val
       return _CONST_INT_CACHE[v] if 0 <= v <= _CONST_INT_CACHE_MAX else ConstInt(v)
+    if isinstance(other, fractions.Fraction):
+      return other * self.val
     return NotImplemented
 
   def __floordiv__(self, other):
@@ -550,35 +562,35 @@ class ConstInt(NatExpr):
   def __eq__(self, other):
     if type(other) is ConstInt:
       return self.val == other.val
-    if type(other) in (int, float):
+    if type(other) in (int, float) or isinstance(other, fractions.Fraction):
       return self.val == other
     return NotImplemented
 
   def __lt__(self, other):
     if type(other) is ConstInt:
       return self.val < other.val
-    if type(other) in (int, float):
+    if type(other) in (int, float) or isinstance(other, fractions.Fraction):
       return self.val < other
     return NotImplemented
 
   def __le__(self, other):
     if type(other) is ConstInt:
       return self.val <= other.val
-    if type(other) in (int, float):
+    if type(other) in (int, float) or isinstance(other, fractions.Fraction):
       return self.val <= other
     return NotImplemented
 
   def __gt__(self, other):
     if type(other) is ConstInt:
       return self.val > other.val
-    if type(other) in (int, float):
+    if type(other) in (int, float) or isinstance(other, fractions.Fraction):
       return self.val > other
     return NotImplemented
 
   def __ge__(self, other):
     if type(other) is ConstInt:
       return self.val >= other.val
-    if type(other) in (int, float):
+    if type(other) in (int, float) or isinstance(other, fractions.Fraction):
       return self.val >= other
     return NotImplemented
 

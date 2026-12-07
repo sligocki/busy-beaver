@@ -2591,6 +2591,17 @@ class ModBlocksTest(unittest.TestCase):
     # 6 -> 4 -> 2 -> 0 (3 iterations * 4 steps = 12 base steps).
     self.assertEqual(prover_result.num_base_steps, 12)
 
+  def test_mod_blocks_7x2_n6_fraction_and_symbolic_expint(self):
+    # Regression test: previously crashed with `Fraction * ConstInt` during Iterated_Rule
+    # substitution and `TypeError: Cannot compare Expressions` on symbolic ExpInt divmod.
+    base_tm = IO.parse_tm("1RB1LB_1LC1RE_0LD1LC_1LE1RZ_1RF0LG_1RG1RA_0RC0RF")
+    tm = Turing_Machine.Backsymbol_Macro_Machine(Turing_Machine.Block_Macro_Machine(base_tm, 6))
+    opts = self._make_options(mod_blocks=True, prover_level=Proof_System.ProverLevel.ITERATED, debug_reprove=True)
+    opts.compute_steps = False
+    sim = Simulator.Simulator(tm, opts)
+    sim.loop_run(10_000)
+    self.assertEqual(sim.op_state, Turing_Machine.HALT)
+
 
 if __name__ == "__main__":
   unittest.main()
