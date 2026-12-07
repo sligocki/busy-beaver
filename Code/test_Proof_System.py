@@ -2451,5 +2451,61 @@ class TestProverLevelOptions(unittest.TestCase):
         self.assertEqual(prover.zero_exponents_end, exp_end)
 
 
+class StructuralFailCooldownTest(unittest.TestCase):
+  def test_cooldown_skips_same_delta_loop_shifted_phases(self):
+    tm = IO.parse_tm("1RB---_---0LA")
+    parser = OptionParser()
+    Simulator.add_option_group(parser)
+    opts, _ = parser.parse_args([])
+    prover = Proof_System.Proof_System(tm, opts, "")
+
+    def make_tape(sym):
+      t = Tape.Chain_Tape()
+      t.init(0, Turing_Machine.RIGHT, opts)
+      t.tape[1].append(Tape.Repeated_Symbol(sym, 2))
+      return t
+
+    tape_a = make_tape(1)
+    tape_b = make_tape(2)
+    tape_c = make_tape(3)
+    state = tm.init_state
+
+    prove_calls = []
+
+    def fake_prove(stripped_config, full_config, delta_loop, const_blocks=None):
+      prove_calls.append((stripped_config, delta_loop, full_config[2]))
+      prover.last_prove_fail_reason = Proof_System.MULTI_NEG_DIFF
+      return None
+
+    with mock.patch.object(prover, "prove_rule", side_effect=fake_prove):
+      # Establish delta_loop=10 for tape_a (seen at 0, 10, 20) and tape_b (seen at 1, 11, 21).
+      for loop in (0, 10):
+        prover.log_and_apply(tape_a, state, loop)
+      for loop in (1, 11):
+        prover.log_and_apply(tape_b, state, loop)
+      # Establish different delta_loop=5 for tape_c (seen at 12, 17, 22).
+      for loop in (12, 17):
+        prover.log_and_apply(tape_c, state, loop)
+
+      # Loop 20: tape_a fails structurally with delta_loop=10 -> cooldown until loop 30.
+      prover.log_and_apply(tape_a, state, 20)
+      self.assertEqual(len(prove_calls), 1)
+      self.assertEqual(prove_calls[0][1:], (10, 20))
+
+      # Loop 21: tape_b has same delta_loop=10 inside [20, 30) -> skipped!
+      prover.log_and_apply(tape_b, state, 21)
+      self.assertEqual(len(prove_calls), 1)
+
+      # Loop 22: tape_c has different delta_loop=5 -> still attempted!
+      prover.log_and_apply(tape_c, state, 22)
+      self.assertEqual(len(prove_calls), 2)
+      self.assertEqual(prove_calls[1][1:], (5, 22))
+
+      # Loop 31: past cooldown [20, 30) for delta_loop=10 -> tape_b is attempted again!
+      prover.log_and_apply(tape_b, state, 31)
+      self.assertEqual(len(prove_calls), 3)
+      self.assertEqual(prove_calls[2][1:], (10, 31))
+
+
 if __name__ == "__main__":
   unittest.main()

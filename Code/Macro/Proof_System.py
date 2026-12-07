@@ -905,6 +905,9 @@ class Proof_System:
     # (e.g. Collatz diff or multiple negative diffs on symbolic expressions), so we
     # skip re-proving until a new rule is learned.
     self._structural_fail_delta_loops = {}
+    # delta_loop -> (until_loop_num, num_rules) to avoid failing to re-prove the same
+    # structurally failing cycle from every shifted phase within one period.
+    self._structural_fail_until_loop = {}
 
     # Stats
     self.num_rules = 0
@@ -1018,7 +1021,10 @@ class Proof_System:
         # We see enough of a pattern to try and prove a rule.
         delta_loop = loop_num - past_config.last_loop_num
 
-        if self._structural_fail_delta_loops.get((stripped_config, delta_loop)) == self.num_rules:
+        fail_until = self._structural_fail_until_loop.get(delta_loop)
+        if self._structural_fail_delta_loops.get((stripped_config, delta_loop)) == self.num_rules or (
+          fail_until is not None and fail_until[1] == self.num_rules and loop_num < fail_until[0]
+        ):
           # Already known to fail structurally (e.g. Collatz or multiple negative
           # diffs on symbolic expressions) with the current rule set.
           past_config.last_loop_num = loop_num
@@ -1042,6 +1048,7 @@ class Proof_System:
             self.num_failed_proofs += 1
             if self.last_prove_fail_reason in (MULTI_NEG_DIFF, COLLATZ_DIFF):
               self._structural_fail_delta_loops[(stripped_config, delta_loop)] = self.num_rules
+              self._structural_fail_until_loop[delta_loop] = (loop_num + delta_loop, self.num_rules)
               past_config.last_loop_num = loop_num
           else:
             rule = self.add_rule(rule, stripped_config)
@@ -1217,6 +1224,7 @@ class Proof_System:
     saved = self.past_configs[stripped_config]
     self.past_configs.clear()
     self._structural_fail_delta_loops.clear()
+    self._structural_fail_until_loop.clear()
     saved.last_loop_num = None
     self.past_configs[stripped_config] = saved
     return rule
