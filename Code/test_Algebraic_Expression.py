@@ -110,6 +110,29 @@ class SystemTest(unittest.TestCase):
     loaded_non_const = pickle.loads(pickle.dumps(non_const))
     self.assertFalse(loaded_non_const.is_const)
 
+  def test_divmod_and_mod(self):
+    e_even = expr("2 x + 14")
+    q, r = divmod(e_even, 2)
+    self.assertEqual(q, expr("x + 7"))
+    self.assertEqual(r, 0)
+    self.assertEqual(e_even % 2, 0)
+
+    e_odd = expr("2 x + 15")
+    q, r = divmod(e_odd, 2)
+    self.assertEqual(q, expr("x + 7"))
+    self.assertEqual(r, 1)
+    self.assertEqual(e_odd % 2, 1)
+
+    e_mod4 = expr("4 x + 8 y + 11")
+    q, r = divmod(e_mod4, 4)
+    self.assertEqual(q, expr("x + 2 y + 2"))
+    self.assertEqual(r, 3)
+
+    with self.assertRaises(NotImplementedError):
+      divmod(expr("x + 14"), 2)
+    with self.assertRaises(NotImplementedError):
+      _ = expr("3 x + 14") % 2
+
 
 if __name__ == "__main__":
   unittest.main()

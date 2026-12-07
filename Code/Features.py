@@ -76,6 +76,13 @@ FEATURES: tuple[FeatureSpec, ...] = (
     legacy_attr="exp_const_blocks",
   ),
   FeatureSpec(
+    name="mod_blocks",
+    stage=FeatureStage.EXPERIMENTAL,
+    default=False,
+    help="Specialize symbolic variable moduli (parity) during proofs to handle Collatz/multi-step rules.",
+    requires_prover=True,
+  ),
+  FeatureSpec(
     name="only_record_configs",
     stage=FeatureStage.EXPERIMENTAL,
     default=False,

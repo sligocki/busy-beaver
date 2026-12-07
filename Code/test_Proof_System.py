@@ -2507,5 +2507,90 @@ class StructuralFailCooldownTest(unittest.TestCase):
       self.assertEqual(prove_calls[2][1:], (10, 31))
 
 
+class ModBlocksTest(unittest.TestCase):
+  def _make_options(self, *, mod_blocks=True, prover_level=Proof_System.ProverLevel.EXP, debug_reprove=True):
+    parser = OptionParser()
+    Simulator.add_option_group(parser)
+    opts, _ = parser.parse_args([])
+    opts.prover_level = prover_level
+    opts.mod_blocks = mod_blocks
+    opts.debug_reprove = debug_reprove
+    opts.compute_steps = True
+    opts.verbose_prover = False
+    opts.verbose_simulator = False
+    opts.html_format = False
+    opts.full_reps = False
+    return opts
+
+  def test_bb5_mod4_meta_rule_proven_inf_and_reproved(self):
+    # Block size 1 TM with a diff=-4 Collatz rule; mod_blocks specializes mod 4
+    # and proves a depth-2 infinite meta-rule (verified by --debug-reprove).
+    base_tm = IO.parse_tm("0RB1LC_1LA1RB_1LB0RD_---0LE_1LD0RA")
+    tm = Turing_Machine.Backsymbol_Macro_Machine(base_tm)
+    opts = self._make_options(mod_blocks=True, prover_level=Proof_System.ProverLevel.EXP, debug_reprove=True)
+    sim = Simulator.Simulator(tm, opts)
+    sim.loop_run(1000)
+    self.assertEqual(sim.op_state, Turing_Machine.INF_REPEAT)
+    self.assertEqual(sim.inf_reason, io_pb2.INF_PROOF_SYSTEM)
+    self.assertGreaterEqual(sim.prover.num_meta_diff_rules, 1)
+
+  def test_bb5_mod2_meta_rule_proven_inf_and_reproved(self):
+    # Block size 2 TM with a diff=-2 Collatz rule; mod_blocks specializes mod 2
+    # and proves a depth-2 infinite meta-rule (verified by --debug-reprove).
+    base_tm = IO.parse_tm("0RB0LC_1LA1RB_1RD1LE_1LB0RB_---1LC")
+    tm = Turing_Machine.Backsymbol_Macro_Machine(Turing_Machine.Block_Macro_Machine(base_tm, 2))
+    opts = self._make_options(mod_blocks=True, prover_level=Proof_System.ProverLevel.EXP, debug_reprove=True)
+    sim = Simulator.Simulator(tm, opts)
+    sim.loop_run(2000)
+    self.assertEqual(sim.op_state, Turing_Machine.INF_REPEAT)
+    self.assertEqual(sim.inf_reason, io_pb2.INF_PROOF_SYSTEM)
+    self.assertGreaterEqual(sim.prover.num_meta_diff_rules, 1)
+
+  def test_mod_rule_rejects_wrong_parity(self):
+    # A Diff_Rule requiring (x >= 2, x ≡ 0 mod 2) must reject odd inputs (x = 3)
+    # and accept even inputs (x = 4).
+    base_tm = IO.parse_tm("1RB---_---0LA")
+    opts = self._make_options(mod_blocks=True)
+    prover = Proof_System.Proof_System(base_tm, opts, "")
+
+    x = Algebraic_Expression.Variable()
+    init_tape = Tape.Chain_Tape()
+    init_tape.init(0, Turing_Machine.RIGHT, opts)
+    init_tape.tape[1].append(Tape.Repeated_Symbol(1, 2 * Algebraic_Expression.VariableToExpression(x) + 2))
+
+    diff_tape = Tape.Chain_Tape()
+    diff_tape.init(0, Turing_Machine.RIGHT, opts)
+    diff_tape.tape[1].append(Tape.Repeated_Symbol(1, -2))
+
+    rule = Proof_System.Diff_Rule(
+      init_tape,
+      diff_tape,
+      base_tm.init_state,
+      Algebraic_Expression.ConstantToExpression(4),
+      num_loops=2,
+      rule_num=0,
+      depth=1,
+      states_last_seen={0: Algebraic_Expression.ConstantToExpression(0)},
+    )
+    self.assertIn("≡ 0 mod 2", repr(rule))
+
+    odd_tape = Tape.Chain_Tape()
+    odd_tape.init(0, Turing_Machine.RIGHT, opts)
+    odd_tape.tape[1].append(Tape.Repeated_Symbol(1, 3))
+    ok, reason = prover.apply_diff_rule(rule, (base_tm.init_state, odd_tape, 0))
+    self.assertFalse(ok)
+    self.assertEqual(reason, Proof_System.UNPROVEN_PARITY)
+
+    even_tape = Tape.Chain_Tape()
+    even_tape.init(0, Turing_Machine.RIGHT, opts)
+    even_tape.tape[1].append(Tape.Repeated_Symbol(1, 6))
+    ok, res = prover.apply_diff_rule(rule, (base_tm.init_state, even_tape, 0))
+    self.assertTrue(ok)
+    prover_result, _ = res
+    self.assertEqual(prover_result.condition, Proof_System.APPLY_RULE)
+    # 6 -> 4 -> 2 -> 0 (3 iterations * 4 steps = 12 base steps).
+    self.assertEqual(prover_result.num_base_steps, 12)
+
+
 if __name__ == "__main__":
   unittest.main()

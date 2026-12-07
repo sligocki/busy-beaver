@@ -416,12 +416,19 @@ class Expression(NatExpr):
   __floordiv__ = __truediv__
 
   def __divmod__(self, other):
+    other = int(other) if isinstance(other, NatExpr) else other
     if other == 1:
       return (self, 0)
+    if isinstance(other, int) and other > 0:
+      if all(isinstance(term.coef, (int, ConstInt)) and int(term.coef) % other == 0 for term in self.terms):
+        q_const, r = divmod(self.const, other)
+        q_terms = tuple(Term(var_powers=term.vars, coefficient=int(term.coef) // other) for term in self.terms)
+        return (Expression(q_terms, q_const), r)
     raise NotImplementedError("Cannot mod Expression by non-1 value")
 
   def __mod__(self, other):
-    raise NotImplementedError("Cannot mod Expression")
+    _, r = divmod(self, other)
+    return r
 
   def __lt__(self, other):
     raise TypeError("Cannot compare Expressions")
