@@ -2602,6 +2602,16 @@ class ModBlocksTest(unittest.TestCase):
     sim.loop_run(10_000)
     self.assertEqual(sim.op_state, Turing_Machine.HALT)
 
+  def test_mod_blocks_7x2_a11_pavel_fractional_expint_min_exp(self):
+    # Regression test: substituting a mod-blocks fractional assignment into an ExpInt
+    # exponent produced Fraction(10, 3) for min_exp in ExpTerm.eval().
+    base_tm = IO.parse_tm("1RB0RA_1LC1LF_1RD0LB_1RA1LE_1RZ0LC_1RG1LD_0RG0RF")
+    tm = Turing_Machine.Backsymbol_Macro_Machine(Turing_Machine.Block_Macro_Machine(base_tm, 2))
+    opts = self._make_options(mod_blocks=True, prover_level=Proof_System.ProverLevel.EXP, debug_reprove=True)
+    sim = Simulator.Simulator(tm, opts)
+    sim.loop_run(5_000)
+    self.assertNotEqual(sim.op_state, Turing_Machine.HALT)
+
 
 if __name__ == "__main__":
   unittest.main()

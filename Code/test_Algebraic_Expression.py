@@ -145,6 +145,28 @@ class SystemTest(unittest.TestCase):
     self.assertEqual(Fraction(1, 2) * ConstInt(4), Fraction(2, 1))
     self.assertEqual(ConstInt(4) * Fraction(1, 2), Fraction(2, 1))
 
+  def test_min_val_floors_fraction(self):
+    import math
+    from fractions import Fraction
+
+    self.assertEqual(Algebraic_Expression.min_val(Fraction(10, 3)), 3)
+    self.assertEqual(type(Algebraic_Expression.min_val(Fraction(10, 3))), int)
+    self.assertEqual(Algebraic_Expression.min_val(Fraction(-1, 3)), -1)
+
+    e_pos = (expr("x") + 10) / 3
+    self.assertEqual(Algebraic_Expression.min_val(e_pos), 3)
+    self.assertEqual(type(Algebraic_Expression.min_val(e_pos)), int)
+
+    e_neg_const = (expr("x") - 1) / 3
+    self.assertEqual(Algebraic_Expression.min_val(e_neg_const), -1)
+
+    e_neg_coef = (-expr("x") + 10) / 3
+    self.assertEqual(Algebraic_Expression.min_val(e_neg_coef), -math.inf)
+
+    e_const_frac = Algebraic_Expression.Expression((), Fraction(7, 2))
+    self.assertEqual(Algebraic_Expression.min_val(e_const_frac), 3)
+    self.assertEqual(type(Algebraic_Expression.min_val(e_const_frac)), int)
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -85,6 +85,8 @@ def _min_fast_leaf(v):
   t = type(v)
   if t is int or t is ConstInt:
     return (True, v)
+  if t is Fraction:
+    return (True, math.floor(v))
   d = getattr(v, "__dict__", None)
   if d is not None:
     if "_cached_min_val" in d:
@@ -92,14 +94,18 @@ def _min_fast_leaf(v):
     if "min_value" in d and t.__name__ in ("ExpInt", "ExpTerm"):
       return (True, d["min_value"])
   if is_const(v):
-    return (True, as_const(v))
+    c = as_const(v)
+    return (True, math.floor(c) if type(c) is Fraction else c)
   if not hasattr(v, "_min_children"):
-    return (True, v.min_val() if hasattr(v, "min_val") else v)
+    res = v.min_val() if hasattr(v, "min_val") else v
+    return (True, math.floor(res) if type(res) is Fraction else res)
   return (False, None)
 
 
 def _min_combine_cached(node, resolve):
   res = node._min_combine(resolve)
+  if type(res) is Fraction:
+    res = math.floor(res)
   d = getattr(node, "__dict__", None)
   if d is not None:
     d["_cached_min_val"] = res
@@ -110,6 +116,8 @@ def min_val(x):
   t = type(x)
   if t is int or t is ConstInt:
     return x
+  if t is Fraction:
+    return math.floor(x)
   if t is Expression:
     d = x.__dict__
     if "_cached_min_val" in d:

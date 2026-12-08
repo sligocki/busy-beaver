@@ -326,6 +326,22 @@ class ExpIntTest(unittest.TestCase):
     self.assertEqual(zero_exp.min_val(), 3)
     self.assertEqual(zero_exp.variables(), frozenset())
 
+  def test_nonconst_expint_with_fractional_min_exp(self):
+    from Algebraic_Expression import min_val, substitute
+
+    u = Variable(27)
+    expr_u = VariableToExpression(u)
+
+    # Fractional Expression exponent whose min_val is Fraction(10, 3) -> floor is 3 -> 2^3 = 8.
+    e = exp_int(2, expr_u + 4)
+    sub = substitute(e, {u: (expr_u - 2) / 3})
+    self.assertFalse(sub.is_const)
+    self.assertEqual(Exp_Int.try_eval(min_val(sub)), 8)
+
+    # Negative fractional min_val clamps to 0 -> 2^0 = 1.
+    e_neg = exp_int(2, (expr_u - 5) / 3)
+    self.assertEqual(Exp_Int.try_eval(min_val(e_neg)), 1)
+
   def test_bug_normalize(self):
     # Simplified version of issue
     x = exp_int(7, exp_int(7, exp_int(7, 7))) + exp_int(7, 1 + exp_int(7, exp_int(7, 7)))
