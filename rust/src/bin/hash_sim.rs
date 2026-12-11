@@ -141,11 +141,12 @@ fn main() {
         rep.stats.level0_steps
     );
     println!(
-        "Tree stats:     max_level={}, live_nodes={}, cache_clears={}, node_compactions={}",
+        "Tree stats:     max_level={}, live_nodes={}, cache_clears={}, node_compactions={}, mem_constrained={}",
         rep.stats.max_level,
         rep.stats.live_nodes,
         rep.stats.cache_clears,
-        rep.stats.node_compactions
+        rep.stats.node_compactions,
+        rep.stats.memory_constrained
     );
 
     if compare_direct && rep.outcome == SimOutcome::Halt {

@@ -122,56 +122,40 @@ impl NodeTable {
         self.zeros[idx]
     }
 
-    /// Garbage-collect unreachable nodes, keeping only nodes reachable from
-    /// `(root_left, root_right)` and `zeros[0..=level]`.
-    fn compact(&mut self, root_left: NodeId, root_right: NodeId, level: u8) -> (NodeId, NodeId) {
-        let mut new_nodes: Vec<(NodeId, NodeId)> = Vec::with_capacity(1024);
-        let mut new_intern: FxHashMap<(NodeId, NodeId), NodeId> = FxHashMap::default();
-        let mut remap: FxHashMap<NodeId, NodeId> = FxHashMap::default();
-
-        fn copy_node(
-            id: NodeId,
-            old_nodes: &[(NodeId, NodeId)],
-            new_nodes: &mut Vec<(NodeId, NodeId)>,
-            new_intern: &mut FxHashMap<(NodeId, NodeId), NodeId>,
-            remap: &mut FxHashMap<NodeId, NodeId>,
-        ) -> NodeId {
-            if id < LEAF_COUNT {
-                return id;
-            }
-            if let Some(&mapped) = remap.get(&id) {
-                return mapped;
-            }
-            let (l, r) = old_nodes[(id - LEAF_COUNT) as usize];
-            let nl = copy_node(l, old_nodes, new_nodes, new_intern, remap);
-            let nr = copy_node(r, old_nodes, new_nodes, new_intern, remap);
-            let nid = *new_intern.entry((nl, nr)).or_insert_with(|| {
-                let next_id = LEAF_COUNT + new_nodes.len() as u32;
-                new_nodes.push((nl, nr));
-                next_id
-            });
-            remap.insert(id, nid);
-            nid
+    /// Helper to recursively copy a live node into compacted tables.
+    fn copy_node(
+        id: NodeId,
+        old_nodes: &[(NodeId, NodeId)],
+        new_nodes: &mut Vec<(NodeId, NodeId)>,
+        new_intern: &mut FxHashMap<(NodeId, NodeId), NodeId>,
+        remap: &mut FxHashMap<NodeId, NodeId>,
+    ) -> NodeId {
+        if id < LEAF_COUNT {
+            return id;
         }
+        if let Some(&mapped) = remap.get(&id) {
+            return mapped;
+        }
+        let (l, r) = old_nodes[(id - LEAF_COUNT) as usize];
+        let nl = Self::copy_node(l, old_nodes, new_nodes, new_intern, remap);
+        let nr = Self::copy_node(r, old_nodes, new_nodes, new_intern, remap);
+        let nid = *new_intern.entry((nl, nr)).or_insert_with(|| {
+            let next_id = LEAF_COUNT + new_nodes.len() as u32;
+            new_nodes.push((nl, nr));
+            next_id
+        });
+        remap.insert(id, nid);
+        nid
+    }
 
-        let new_left = copy_node(
-            root_left,
-            &self.nodes,
-            &mut new_nodes,
-            &mut new_intern,
-            &mut remap,
-        );
-        let new_right = copy_node(
-            root_right,
-            &self.nodes,
-            &mut new_nodes,
-            &mut new_intern,
-            &mut remap,
-        );
-
-        let mut new_zeros = Vec::with_capacity(level as usize + 1);
+    fn rebuild_zeros(
+        max_zero_level: u8,
+        new_nodes: &mut Vec<(NodeId, NodeId)>,
+        new_intern: &mut FxHashMap<(NodeId, NodeId), NodeId>,
+    ) -> Vec<NodeId> {
+        let mut new_zeros = Vec::with_capacity(max_zero_level as usize + 1);
         new_zeros.push(0);
-        for _ in 1..=level {
+        for _ in 1..=max_zero_level {
             let prev = *new_zeros.last().unwrap();
             let zid = *new_intern.entry((prev, prev)).or_insert_with(|| {
                 let next_id = LEAF_COUNT + new_nodes.len() as u32;
@@ -180,11 +164,58 @@ impl NodeTable {
             });
             new_zeros.push(zid);
         }
+        new_zeros
+    }
+
+    /// Garbage-collect unreachable nodes, keeping only nodes reachable from
+    /// `(root_left, root_right)` and `zeros[0..=level]`.
+    fn compact(&mut self, root_left: NodeId, root_right: NodeId, level: u8) -> (NodeId, NodeId) {
+        let mut new_nodes: Vec<(NodeId, NodeId)> = Vec::with_capacity(1024);
+        let mut new_intern: FxHashMap<(NodeId, NodeId), NodeId> = FxHashMap::default();
+        let mut remap: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+
+        let new_left = Self::copy_node(
+            root_left,
+            &self.nodes,
+            &mut new_nodes,
+            &mut new_intern,
+            &mut remap,
+        );
+        let new_right = Self::copy_node(
+            root_right,
+            &self.nodes,
+            &mut new_nodes,
+            &mut new_intern,
+            &mut remap,
+        );
+        let new_zeros = Self::rebuild_zeros(level, &mut new_nodes, &mut new_intern);
 
         self.nodes = new_nodes;
         self.intern_map = new_intern;
         self.zeros = new_zeros;
         (new_left, new_right)
+    }
+
+    /// Garbage-collect unreachable nodes mid-recursion, remapping every active
+    /// recursion frame's `b` and `saved_b` arrays in place.
+    fn compact_frames(&mut self, frames: &mut [ActiveFrame], max_zero_level: u8) {
+        let mut new_nodes: Vec<(NodeId, NodeId)> = Vec::with_capacity(1024);
+        let mut new_intern: FxHashMap<(NodeId, NodeId), NodeId> = FxHashMap::default();
+        let mut remap: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+
+        for frame in frames.iter_mut() {
+            for id in frame.b.iter_mut() {
+                *id = Self::copy_node(*id, &self.nodes, &mut new_nodes, &mut new_intern, &mut remap);
+            }
+            for id in frame.saved_b.iter_mut() {
+                *id = Self::copy_node(*id, &self.nodes, &mut new_nodes, &mut new_intern, &mut remap);
+            }
+        }
+        let new_zeros = Self::rebuild_zeros(max_zero_level, &mut new_nodes, &mut new_intern);
+
+        self.nodes = new_nodes;
+        self.intern_map = new_intern;
+        self.zeros = new_zeros;
     }
 
     fn sigma_score(&self, root_left: NodeId, root_right: NodeId, layout: LeafLayout) -> BigUint {
@@ -237,6 +268,12 @@ impl EvalKey {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ActiveFrame {
+    b: [NodeId; 4],
+    saved_b: [NodeId; 4],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EvalOutcome {
     Exit(Dir),
@@ -244,7 +281,6 @@ enum EvalOutcome {
     Undefined,
     InfLoop,
     BudgetExceeded,
-    MemoryLimit,
 }
 
 #[derive(Clone, Debug)]
@@ -263,7 +299,6 @@ pub enum SimOutcome {
     InfLoop,
     WorkLimit,
     TimeLimit,
-    MemoryLimit,
 }
 
 #[derive(Clone, Debug)]
@@ -299,6 +334,7 @@ pub struct SimStats {
     pub live_nodes: usize,
     pub cache_clears: u64,
     pub node_compactions: u64,
+    pub memory_constrained: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -358,8 +394,12 @@ pub struct HashTMSimulator {
     layout: LeafLayout,
     nodes: NodeTable,
     eval_cache: FxHashMap<EvalKey, EvalResult>,
+    frames: Vec<ActiveFrame>,
+    gc_epoch: u64,
     max_cache_entries: usize,
     max_nodes: usize,
+    next_gc_threshold: usize,
+    memory_constrained: bool,
     stats: SimStats,
 }
 
@@ -372,15 +412,51 @@ impl HashTMSimulator {
             layout,
             nodes: NodeTable::new(),
             eval_cache: FxHashMap::default(),
+            frames: Vec::with_capacity(64),
+            gc_epoch: 0,
             max_cache_entries: 4_000_000,
             max_nodes: 4_000_000,
+            next_gc_threshold: 4_000_000,
+            memory_constrained: false,
             stats: SimStats::default(),
         }
+    }
+
+    fn update_gc_policy_after_compact(&mut self) {
+        self.eval_cache.clear();
+        self.gc_epoch = self.gc_epoch.wrapping_add(1);
+        self.stats.node_compactions += 1;
+        self.stats.cache_clears += 1;
+
+        let live_after = self.nodes.len();
+        if live_after < (self.max_nodes * 3) / 4 {
+            self.memory_constrained = false;
+            self.next_gc_threshold = self.max_nodes;
+        } else {
+            // Live tape itself exceeds 75% of max_nodes: throttle high-level caching
+            // and grow the next GC threshold proportionally so we keep running without thrashing.
+            self.memory_constrained = true;
+            self.stats.memory_constrained = true;
+            self.eval_cache.shrink_to(65_536);
+            self.next_gc_threshold = (live_after + live_after / 2).max(live_after + 65_536);
+        }
+    }
+
+    fn maybe_compact_mid_recursion(&mut self) {
+        if self.nodes.len() < self.next_gc_threshold {
+            return;
+        }
+        let max_zero_level = self.stats.max_level;
+        self.nodes.compact_frames(&mut self.frames, max_zero_level);
+        self.update_gc_policy_after_compact();
     }
 
     pub fn run(&mut self, config: RunConfig) -> SimReport {
         self.max_cache_entries = config.max_cache_entries.max(1024);
         self.max_nodes = config.max_nodes.max(1024);
+        self.next_gc_threshold = self.max_nodes;
+        self.memory_constrained = false;
+        self.frames.clear();
         let start = Instant::now();
         let mut budget = BudgetTracker::new(&config);
 
@@ -397,13 +473,11 @@ impl HashTMSimulator {
             }
 
             // Compact NodeTable cleanly between top-level calls if it grew large.
-            if self.nodes.len() >= self.max_nodes / 2 {
+            if self.nodes.len() >= self.next_gc_threshold / 2 {
                 let (nl, nr) = self.nodes.compact(left, right, level);
                 left = nl;
                 right = nr;
-                self.eval_cache.clear();
-                self.stats.node_compactions += 1;
-                self.stats.cache_clears += 1;
+                self.update_gc_policy_after_compact();
             }
 
             let res = self.eval_center(level, left, right, state, dir, &mut budget);
@@ -436,7 +510,6 @@ impl HashTMSimulator {
                         break SimOutcome::WorkLimit;
                     }
                 }
-                EvalOutcome::MemoryLimit => break SimOutcome::MemoryLimit,
             }
         };
 
@@ -470,6 +543,7 @@ impl HashTMSimulator {
             };
         }
 
+        let start_epoch = self.gc_epoch;
         let key = EvalKey::new(left, right, state, dir);
         if let Some(cached) = self.eval_cache.get(&key) {
             self.stats.eval_hits += 1;
@@ -487,19 +561,30 @@ impl HashTMSimulator {
             self.eval_recursive(level, left, right, state, dir, budget)
         };
 
-        // Only cache complete evaluations (never partial BudgetExceeded / MemoryLimit).
-        match result.outcome {
-            EvalOutcome::Exit(_)
-            | EvalOutcome::Halt
-            | EvalOutcome::Undefined
-            | EvalOutcome::InfLoop => {
-                if self.eval_cache.len() >= self.max_cache_entries {
-                    self.eval_cache.clear();
-                    self.stats.cache_clears += 1;
+        // Only cache complete evaluations whose input key is still in the current GC epoch.
+        // Under memory pressure, restrict caching to low levels (<= 1) with a small cap.
+        if self.gc_epoch == start_epoch {
+            match result.outcome {
+                EvalOutcome::Exit(_)
+                | EvalOutcome::Halt
+                | EvalOutcome::Undefined
+                | EvalOutcome::InfLoop => {
+                    let allow_cache = !self.memory_constrained || level <= 1;
+                    if allow_cache {
+                        let cap = if self.memory_constrained {
+                            self.max_cache_entries.min(65_536)
+                        } else {
+                            self.max_cache_entries
+                        };
+                        if self.eval_cache.len() >= cap {
+                            self.eval_cache.clear();
+                            self.stats.cache_clears += 1;
+                        }
+                        self.eval_cache.insert(key, result.clone());
+                    }
                 }
-                self.eval_cache.insert(key, result.clone());
+                EvalOutcome::BudgetExceeded => {}
             }
-            EvalOutcome::BudgetExceeded | EvalOutcome::MemoryLimit => {}
         }
 
         result
@@ -705,7 +790,13 @@ impl HashTMSimulator {
         let (ll, lr) = self.nodes.children(left);
         let (rl, rr) = self.nodes.children(right);
 
-        let mut b: [NodeId; 4] = [ll, lr, rl, rr];
+        let initial_b = [ll, lr, rl, rr];
+        let frame_idx = self.frames.len();
+        self.frames.push(ActiveFrame {
+            b: initial_b,
+            saved_b: initial_b,
+        });
+
         let mut boundary: usize = 2; // between b[1] and b[2]
         let mut cur_state = state;
         let mut cur_dir = dir;
@@ -714,23 +805,22 @@ impl HashTMSimulator {
         // Brent's cycle detection on the 4-block configuration.
         let mut brent_power: u64 = 1;
         let mut brent_lam: u64 = 0;
-        let mut saved = (b, cur_state, boundary, cur_dir);
+        let mut saved_meta = (cur_state, boundary, cur_dir);
 
         let outcome = loop {
-            if self.nodes.len() >= self.max_nodes {
-                break EvalOutcome::MemoryLimit;
-            }
+            self.maybe_compact_mid_recursion();
 
-            let res = self.eval_center(
-                level - 1,
-                b[boundary - 1],
-                b[boundary],
-                cur_state,
-                cur_dir,
-                budget,
-            );
-            b[boundary - 1] = res.new_left;
-            b[boundary] = res.new_right;
+            let (sub_left, sub_right) = {
+                let b = &self.frames[frame_idx].b;
+                (b[boundary - 1], b[boundary])
+            };
+
+            let res = self.eval_center(level - 1, sub_left, sub_right, cur_state, cur_dir, budget);
+            {
+                let b = &mut self.frames[frame_idx].b;
+                b[boundary - 1] = res.new_left;
+                b[boundary] = res.new_right;
+            }
             total_steps += &res.steps;
             cur_state = res.state;
 
@@ -753,18 +843,21 @@ impl HashTMSimulator {
             }
 
             brent_lam += 1;
-            if (b, cur_state, boundary, cur_dir) == saved {
+            let frame = &mut self.frames[frame_idx];
+            if frame.b == frame.saved_b && (cur_state, boundary, cur_dir) == saved_meta {
                 break EvalOutcome::InfLoop;
             }
             if brent_lam == brent_power {
-                saved = (b, cur_state, boundary, cur_dir);
+                frame.saved_b = frame.b;
+                saved_meta = (cur_state, boundary, cur_dir);
                 brent_power <<= 1;
                 brent_lam = 0;
             }
         };
 
-        let new_left = self.nodes.intern(b[0], b[1]);
-        let new_right = self.nodes.intern(b[2], b[3]);
+        let final_frame = self.frames.pop().unwrap();
+        let new_left = self.nodes.intern(final_frame.b[0], final_frame.b[1]);
+        let new_right = self.nodes.intern(final_frame.b[2], final_frame.b[3]);
 
         EvalResult {
             new_left,
@@ -826,13 +919,14 @@ mod tests {
         let mut hash = HashTMSimulator::new(&tm);
         let rep = hash.run(RunConfig {
             max_cache_entries: 4_096,
-            max_nodes: 200_000,
+            max_nodes: 2_048,
             ..RunConfig::default()
         });
         assert_eq!(rep.outcome, SimOutcome::Halt);
         assert_eq!(rep.steps, StepCount::from_u64(47_176_870));
         assert_eq!(rep.sigma, BigUint::from(4098u64));
         assert!(rep.stats.cache_clears > 0);
+        assert!(rep.stats.node_compactions > 0);
     }
 
     #[test]
