@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use num_bigint::BigUint;
@@ -299,6 +301,14 @@ pub enum SimOutcome {
     InfLoop,
     WorkLimit,
     TimeLimit,
+    Interrupted,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProgressSnapshot {
+    pub elapsed: Duration,
+    pub steps: StepCount,
+    pub stats: SimStats,
 }
 
 #[derive(Clone, Debug)]
@@ -309,8 +319,12 @@ pub struct RunConfig {
     pub max_time: Option<Duration>,
     /// Maximum number of entries in `eval_cache` before clearing.
     pub max_cache_entries: usize,
-    /// Maximum number of internal nodes in `NodeTable` before stopping/GC.
+    /// Maximum number of internal nodes in `NodeTable` before compaction.
     pub max_nodes: usize,
+    /// Optional cooperative stop flag (e.g. set by a SIGINT /^C handler).
+    pub stop_flag: Option<Arc<AtomicBool>>,
+    /// Optional interval for periodic progress callbacks.
+    pub progress_interval: Option<Duration>,
 }
 
 impl Default for RunConfig {
@@ -320,11 +334,13 @@ impl Default for RunConfig {
             max_time: None,
             max_cache_entries: 4_000_000,
             max_nodes: 4_000_000,
+            stop_flag: None,
+            progress_interval: None,
         }
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SimStats {
     pub total_work: u64,
     pub eval_hits: u64,
@@ -335,6 +351,26 @@ pub struct SimStats {
     pub cache_clears: u64,
     pub node_compactions: u64,
     pub memory_constrained: bool,
+    pub level_hits: [u64; 64],
+    pub level_misses: [u64; 64],
+}
+
+impl Default for SimStats {
+    fn default() -> Self {
+        SimStats {
+            total_work: 0,
+            eval_hits: 0,
+            eval_misses: 0,
+            level0_steps: 0,
+            max_level: 0,
+            live_nodes: 0,
+            cache_clears: 0,
+            node_compactions: 0,
+            memory_constrained: false,
+            level_hits: [0; 64],
+            level_misses: [0; 64],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -346,27 +382,55 @@ pub struct SimReport {
     pub stats: SimStats,
 }
 
-struct BudgetTracker {
+struct BudgetTracker<'a> {
+    start: Instant,
     max_work: Option<u64>,
     deadline: Option<Instant>,
-    work_since_time_check: u64,
+    stop_flag: Option<Arc<AtomicBool>>,
+    progress_interval: Option<Duration>,
+    next_progress: Option<Instant>,
+    on_progress: Option<&'a mut dyn FnMut(&ProgressSnapshot)>,
+    work_since_check: u64,
     timed_out: bool,
     work_exceeded: bool,
+    interrupted: bool,
 }
 
-impl BudgetTracker {
-    fn new(config: &RunConfig) -> Self {
+impl<'a> BudgetTracker<'a> {
+    fn new(
+        start: Instant,
+        config: &RunConfig,
+        on_progress: Option<&'a mut dyn FnMut(&ProgressSnapshot)>,
+    ) -> Self {
+        let next_progress = config.progress_interval.map(|d| start + d);
         BudgetTracker {
+            start,
             max_work: config.max_work,
-            deadline: config.max_time.map(|d| Instant::now() + d),
-            work_since_time_check: 0,
+            deadline: config.max_time.map(|d| start + d),
+            stop_flag: config.stop_flag.clone(),
+            progress_interval: config.progress_interval,
+            next_progress,
+            on_progress,
+            work_since_check: 0,
             timed_out: false,
             work_exceeded: false,
+            interrupted: false,
         }
     }
 
     #[inline]
-    fn charge_work(&mut self, stats: &mut SimStats, amount: u64) -> bool {
+    fn needs_periodic_check(&self) -> bool {
+        self.deadline.is_some() || self.stop_flag.is_some() || self.next_progress.is_some()
+    }
+
+    #[inline]
+    fn charge_work(
+        &mut self,
+        stats: &mut SimStats,
+        current_steps: &StepCount,
+        live_nodes: usize,
+        amount: u64,
+    ) -> bool {
         stats.total_work = stats.total_work.saturating_add(amount);
         if let Some(limit) = self.max_work {
             if stats.total_work >= limit {
@@ -374,13 +438,38 @@ impl BudgetTracker {
                 return false;
             }
         }
-        if let Some(deadline) = self.deadline {
-            self.work_since_time_check += amount;
-            if self.work_since_time_check >= 4096 {
-                self.work_since_time_check = 0;
-                if Instant::now() >= deadline {
-                    self.timed_out = true;
-                    return false;
+        if self.needs_periodic_check() {
+            self.work_since_check += amount;
+            if self.work_since_check >= 4096 {
+                self.work_since_check = 0;
+                if let Some(flag) = &self.stop_flag {
+                    if flag.load(Ordering::Relaxed) {
+                        self.interrupted = true;
+                        return false;
+                    }
+                }
+                let now = Instant::now();
+                if let Some(deadline) = self.deadline {
+                    if now >= deadline {
+                        self.timed_out = true;
+                        return false;
+                    }
+                }
+                if let (Some(next_p), Some(interval)) = (self.next_progress, self.progress_interval)
+                {
+                    if now >= next_p {
+                        if let Some(cb) = self.on_progress.as_deref_mut() {
+                            let mut snap_stats = stats.clone();
+                            snap_stats.live_nodes = live_nodes;
+                            let snap = ProgressSnapshot {
+                                elapsed: now.duration_since(self.start),
+                                steps: current_steps.clone(),
+                                stats: snap_stats,
+                            };
+                            cb(&snap);
+                        }
+                        self.next_progress = Some(now + interval);
+                    }
                 }
             }
         }
@@ -400,6 +489,7 @@ pub struct HashTMSimulator {
     max_nodes: usize,
     next_gc_threshold: usize,
     memory_constrained: bool,
+    current_steps: StepCount,
     stats: SimStats,
 }
 
@@ -418,6 +508,7 @@ impl HashTMSimulator {
             max_nodes: 4_000_000,
             next_gc_threshold: 4_000_000,
             memory_constrained: false,
+            current_steps: StepCount::zero(),
             stats: SimStats::default(),
         }
     }
@@ -452,13 +543,29 @@ impl HashTMSimulator {
     }
 
     pub fn run(&mut self, config: RunConfig) -> SimReport {
+        self.run_inner(config, None)
+    }
+
+    pub fn run_with_progress<F>(&mut self, config: RunConfig, mut on_progress: F) -> SimReport
+    where
+        F: FnMut(&ProgressSnapshot),
+    {
+        self.run_inner(config, Some(&mut on_progress))
+    }
+
+    fn run_inner(
+        &mut self,
+        config: RunConfig,
+        on_progress: Option<&mut dyn FnMut(&ProgressSnapshot)>,
+    ) -> SimReport {
         self.max_cache_entries = config.max_cache_entries.max(1024);
         self.max_nodes = config.max_nodes.max(1024);
         self.next_gc_threshold = self.max_nodes;
         self.memory_constrained = false;
+        self.current_steps = StepCount::zero();
         self.frames.clear();
         let start = Instant::now();
-        let mut budget = BudgetTracker::new(&config);
+        let mut budget = BudgetTracker::new(start, &config, on_progress);
 
         let mut level: u8 = 0;
         let mut left: NodeId = self.nodes.zero(0);
@@ -504,7 +611,9 @@ impl HashTMSimulator {
                 EvalOutcome::Undefined => break SimOutcome::Undefined,
                 EvalOutcome::InfLoop => break SimOutcome::InfLoop,
                 EvalOutcome::BudgetExceeded => {
-                    if budget.timed_out {
+                    if budget.interrupted {
+                        break SimOutcome::Interrupted;
+                    } else if budget.timed_out {
                         break SimOutcome::TimeLimit;
                     } else {
                         break SimOutcome::WorkLimit;
@@ -533,7 +642,7 @@ impl HashTMSimulator {
         dir: Dir,
         budget: &mut BudgetTracker,
     ) -> EvalResult {
-        if !budget.charge_work(&mut self.stats, 1) {
+        if !budget.charge_work(&mut self.stats, &self.current_steps, self.nodes.len(), 1) {
             return EvalResult {
                 new_left: left,
                 new_right: right,
@@ -545,11 +654,15 @@ impl HashTMSimulator {
 
         let start_epoch = self.gc_epoch;
         let key = EvalKey::new(left, right, state, dir);
+        let lvl_idx = (level as usize).min(63);
         if let Some(cached) = self.eval_cache.get(&key) {
             self.stats.eval_hits += 1;
+            self.stats.level_hits[lvl_idx] += 1;
+            self.current_steps += &cached.steps;
             return cached.clone();
         }
         self.stats.eval_misses += 1;
+        self.stats.level_misses[lvl_idx] += 1;
 
         let result = if level == 0 {
             if self.layout.is_binary {
@@ -652,7 +765,7 @@ impl HashTMSimulator {
                         brent_power <<= 1;
                         brent_lam = 0;
                         // Periodically charge work on long level-0 loops
-                        if !budget.charge_work(&mut self.stats, 0) {
+                        if !budget.charge_work(&mut self.stats, &self.current_steps, self.nodes.len(), 0) {
                             break EvalOutcome::BudgetExceeded;
                         }
                         if let Some(limit) = budget.max_work {
@@ -667,7 +780,8 @@ impl HashTMSimulator {
         };
 
         self.stats.level0_steps += steps;
-        let _ = budget.charge_work(&mut self.stats, steps);
+        self.current_steps.add_u64(steps);
+        let _ = budget.charge_work(&mut self.stats, &self.current_steps, self.nodes.len(), steps);
 
         EvalResult {
             new_left: (tape & 0xFF) as NodeId,
@@ -759,7 +873,8 @@ impl HashTMSimulator {
         };
 
         self.stats.level0_steps += steps;
-        let _ = budget.charge_work(&mut self.stats, steps);
+        self.current_steps.add_u64(steps);
+        let _ = budget.charge_work(&mut self.stats, &self.current_steps, self.nodes.len(), steps);
 
         let mut new_l: u8 = 0;
         let mut new_r: u8 = 0;
