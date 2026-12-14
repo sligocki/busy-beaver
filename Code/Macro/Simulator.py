@@ -18,7 +18,7 @@ import Features
 import Iterated_Expression
 from Iterated_Expression import IteratedExprGaveUp
 from NatExpr import approx_and_full_str, cmp_expr
-from Macro import Proof_System, Tape, Turing_Machine
+from Macro import Dynamic_Tape, Proof_System, Tape, Turing_Machine
 from Macro.Turing_Machine import LEFT, RIGHT
 
 
@@ -89,11 +89,21 @@ class Simulator:
 
     self.state = machine.init_state
     self.dir = machine.init_dir
+    self.dynamic_max_block_size = Turing_Machine.variable_block_max_size(machine)
 
     # Init tape and prover (if needed).
     if init_tape:
-      self.tape = Tape.Chain_Tape()
-      self.tape.init(self.machine.init_symbol, self.machine.init_dir, options)
+      if self.dynamic_max_block_size is not None:
+        self.tape = Dynamic_Tape.Dynamic_Tape()
+        self.tape.init(
+          self.machine.init_symbol,
+          self.machine.init_dir,
+          options,
+          max_block_size=self.dynamic_max_block_size,
+        )
+      else:
+        self.tape = Tape.Chain_Tape()
+        self.tape.init(self.machine.init_symbol, self.machine.init_dir, options)
     if options.prover_level >= Proof_System.ProverLevel.BASE:
       self.prover = Proof_System.Proof_System(
         machine=self.machine,
@@ -114,8 +124,8 @@ class Simulator:
       is_base_simulator and bool(self.prover) and getattr(options, "only_record_configs", False)
     )
     self.on_record_span = None
-    # Finite macro-cell span (get_max_span() scales by block_size).
-    self._cur_span = self.tape.get_macro_size() if init_tape else 0
+    # Finite span in base symbols.
+    self._cur_span = self.tape.get_base_size() if init_tape else 0
     self._max_span = self._cur_span
     self._last_step_was_record = False
 
@@ -194,16 +204,24 @@ class Simulator:
     if not hasattr(self.state, "back_symbol"):
       return 0
     back_half = self.tape.tape[not self.dir]
-    if len(back_half) == 1 and self.state.back_symbol == back_half[0].symbol:
-      return 0
-    return 1
+    if len(back_half) == 1:
+      back_sym = self.state.back_symbol
+      if back_sym == back_half[0].symbol:
+        return 0
+      if (
+        self.dynamic_max_block_size is not None
+        and isinstance(back_sym, Turing_Machine.Block_Symbol)
+        and Dynamic_Tape.primitive_root(back_sym)[0] == back_half[0].symbol
+      ):
+        return 0
+    return Turing_Machine.block_size(self.state.back_symbol)
 
   def _update_span(self, delta=None, recompute=False):
-    """Update tracked finite macro span and flag new record-breaking spans."""
+    """Update tracked finite base-symbol span and flag new record-breaking spans."""
     if not self.is_base_simulator:
       return
     if recompute:
-      new_span = self.tape.get_macro_size()
+      new_span = self.tape.get_base_size()
       grew = cmp_expr(new_span, self._cur_span) >= 0
       self._cur_span = new_span
     elif delta is not None:
@@ -211,7 +229,7 @@ class Simulator:
         try:
           self._cur_span += delta
         except ExpIntGaveUp:
-          self._cur_span = self.tape.get_macro_size()
+          self._cur_span = self.tape.get_base_size()
       grew = delta > 0
     else:
       return
@@ -326,7 +344,14 @@ class Simulator:
         )
       if self.is_base_simulator:
         dest_top = self.tape.tape[not self.dir][-1]
-        absorbed_to_inf = dest_top.num.is_inf and trans.symbol_out == dest_top.symbol
+        if self.dynamic_max_block_size is not None:
+          absorbed_to_inf = (
+            dest_top.num.is_inf
+            and isinstance(trans.symbol_out, Turing_Machine.Block_Symbol)
+            and Dynamic_Tape.primitive_root(trans.symbol_out)[0] == dest_top.symbol
+          )
+        else:
+          absorbed_to_inf = dest_top.num.is_inf and trans.symbol_out == dest_top.symbol
       num_reps = self.tape.apply_chain_move(trans.symbol_out)
       if num_reps.is_inf:
         self.op_state = Turing_Machine.INF_REPEAT
@@ -334,13 +359,18 @@ class Simulator:
         self.inf_recur_states = list(trans.states_last_seen.keys())
         return
       if self.is_base_simulator and absorbed_to_inf:
-        self._update_span(delta=-num_reps)
+        bs = Turing_Machine.block_size(trans.symbol_out)
+        self._update_span(delta=-num_reps if bs == 1 else -bs * num_reps)
       if self.min_untouched_prefix is not None:
-        back_dir = Turing_Machine.other_dir(self.dir)
-        self.min_untouched_prefix[back_dir] = min(
-          self.min_untouched_prefix[back_dir],
-          len(self.tape.tape[back_dir]) - 1,
-        )
+        if isinstance(self.tape, Dynamic_Tape.Dynamic_Tape):
+          self.min_untouched_prefix[LEFT] = min(self.min_untouched_prefix[LEFT], self.tape.last_touched[LEFT])
+          self.min_untouched_prefix[RIGHT] = min(self.min_untouched_prefix[RIGHT], self.tape.last_touched[RIGHT])
+        else:
+          back_dir = Turing_Machine.other_dir(self.dir)
+          self.min_untouched_prefix[back_dir] = min(
+            self.min_untouched_prefix[back_dir],
+            len(self.tape.tape[back_dir]) - 1,
+          )
       # Don't need to change state or direction
       self.num_chain_moves += 1
       if self.compute_steps:
@@ -362,19 +392,32 @@ class Simulator:
       if self.is_base_simulator:
         pop_inf = self.tape.tape[self.dir][-1].num.is_inf
         dest_top = self.tape.tape[not trans.dir_out][-1]
-        push_inf = dest_top.num.is_inf and trans.symbol_out == dest_top.symbol
-        size_delta = int(pop_inf) - int(push_inf)
+        if self.dynamic_max_block_size is not None:
+          push_inf = (
+            dest_top.num.is_inf
+            and isinstance(trans.symbol_out, Turing_Machine.Block_Symbol)
+            and Dynamic_Tape.primitive_root(trans.symbol_out)[0] == dest_top.symbol
+          )
+        else:
+          push_inf = dest_top.num.is_inf and trans.symbol_out == dest_top.symbol
+        pop_sz = Turing_Machine.block_size(cur_symbol) if pop_inf else 0
+        push_sz = Turing_Machine.block_size(trans.symbol_out) if push_inf else 0
+        size_delta = pop_sz - push_sz
       self.tape.apply_single_move(trans.symbol_out, trans.dir_out)
       self.state = trans.state_out
       self.dir = trans.dir_out
       if self.is_base_simulator and (size_delta or self._max_span == 0):
         self._update_span(delta=size_delta)
       if self.min_untouched_prefix is not None:
-        back_dir = Turing_Machine.other_dir(self.dir)
-        self.min_untouched_prefix[back_dir] = min(
-          self.min_untouched_prefix[back_dir],
-          len(self.tape.tape[back_dir]) - 1,
-        )
+        if isinstance(self.tape, Dynamic_Tape.Dynamic_Tape):
+          self.min_untouched_prefix[LEFT] = min(self.min_untouched_prefix[LEFT], self.tape.last_touched[LEFT])
+          self.min_untouched_prefix[RIGHT] = min(self.min_untouched_prefix[RIGHT], self.tape.last_touched[RIGHT])
+        else:
+          back_dir = Turing_Machine.other_dir(self.dir)
+          self.min_untouched_prefix[back_dir] = min(
+            self.min_untouched_prefix[back_dir],
+            len(self.tape.tape[back_dir]) - 1,
+          )
       self.num_macro_moves += 1
       if self.compute_steps:
         if self.states_last_seen is not None:
@@ -395,8 +438,7 @@ class Simulator:
 
   def get_max_span(self):
     """Get maximum base-symbol tape span reached during simulation."""
-    bs = Turing_Machine.block_size(self.machine.init_symbol)
-    return self._max_span if bs == 1 else bs * self._max_span
+    return self._max_span
 
   def print_self(self):
     self.print_steps()

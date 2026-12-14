@@ -11,11 +11,10 @@ sys.path.append("..")
 from Big_Interval import BigInterval
 from Exp_Int import ExpIntGaveUp, sum_exp_ints
 from NatExpr import (
-  _CONST_INT_CACHE,
-  _CONST_INT_CACHE_MAX,
   ConstInt,
   InfNat,
   NatExpr,
+  const_int,
   short_approx_or_full_str,
   to_BigInterval,
 )
@@ -58,6 +57,10 @@ class Repeated_Symbol:
 
   @num.setter
   def num(self, number_of_repetitions):
+    if type(number_of_repetitions) is int:
+      self._num = const_int(number_of_repetitions)
+      self._stripped = (self.symbol, 1) if number_of_repetitions == 1 else self.symbol
+      return
     num = NatExpr.wrap(number_of_repetitions)
     self._num = num
     if type(num) is ConstInt:
@@ -147,6 +150,18 @@ class Chain_Tape:
     except ExpIntGaveUp:
       return max(blocks, default=0)
 
+  def get_base_size(self):
+    """Get total number of finite base cells on the tape."""
+    terms = []
+    for half in self.tape:
+      for block in half[1:]:
+        bs = block_size(block.symbol)
+        terms.append(block._num if bs == 1 else bs * block._num)
+    try:
+      return sum_exp_ints(terms)
+    except ExpIntGaveUp:
+      return max(terms, default=0)
+
   def __eq__(self, other):
     return isinstance(other, self.__class__) and other.dir == self.dir and other.tape == self.tape
 
@@ -221,8 +236,7 @@ class Chain_Tape:
       if new_val == 0:
         half_tape.pop()
       else:
-        top._num = _CONST_INT_CACHE[new_val] if 0 <= new_val <= _CONST_INT_CACHE_MAX else ConstInt(new_val)
-        top._stripped = (top.symbol, 1) if new_val == 1 else top.symbol
+        top.num = new_val
     else:
       # If not infinity, decrement (delete one symbol)
       top.num = top_num - 1
@@ -236,18 +250,12 @@ class Chain_Tape:
     if top.symbol == new_symbol:
       top_num = top._num
       if type(top_num) is ConstInt:
-        new_val = top_num.val + 1
-        top._num = _CONST_INT_CACHE[new_val] if 0 <= new_val <= _CONST_INT_CACHE_MAX else ConstInt(new_val)
-        top._stripped = (top.symbol, 1) if new_val == 1 else top.symbol
+        top.num = top_num.val + 1
       else:
         top.num = top_num + 1
     # Otherwise, just add it separately.
     else:
-      block = Repeated_Symbol.__new__(Repeated_Symbol)
-      block.symbol = new_symbol
-      block._num = _CONST_INT_CACHE[1]
-      block._stripped = (new_symbol, 1)
-      half_tape.append(block)
+      half_tape.append(Repeated_Symbol(new_symbol, 1))
     # Update direction
     self.dir = new_dir
 

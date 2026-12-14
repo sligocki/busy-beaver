@@ -6,11 +6,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import IO
 import TM_Print
-from Direct_Simulator import DirectSimulator, State
+from Direct_Simulator import DirectSimulator, State, Symbol
 from Macro import Turing_Machine
 from Parse_Config import STATES, expand_config, parse_tape_config
 
@@ -19,15 +19,26 @@ from Parse_Config import STATES, expand_config, parse_tape_config
 COLOR = [49, 41, 42, 44, 46, 43, 45]
 
 
+def parse_state_symbol(spec: str) -> tuple[State, Symbol]:
+  spec = spec.strip()
+  if len(spec) < 2 or spec[0] not in STATES or not spec[1:].isdigit():
+    raise ValueError(f"Invalid state,symbol spec: {spec!r} (expected e.g. 'A3')")
+  state = -1 if spec[0] == "!" else STATES.index(spec[0])
+  symbol = int(spec[1:])
+  return (state, symbol)
+
+
 @dataclass(frozen=True)
 class PrintFilter:
   # Which states should we print for
   states: list[State]
   # Which locations should we print for
   extreme: str
+  # Which (state, symbol) combos should we print for
+  state_symbols: list[tuple[State, Symbol]] = field(default_factory=list)
 
   @staticmethod
-  def parse(filter_str: str) -> PrintFilter:
+  def parse(filter_str: str, only_specs: list[str] | None = None) -> PrintFilter:
     states = []
     extreme = ""
     for x in filter_str:
@@ -35,10 +46,15 @@ class PrintFilter:
         extreme += x
       else:
         states.append(STATES.index(x))
-    return PrintFilter(states, extreme)
+    state_symbols = []
+    for spec_group in only_specs or []:
+      for spec in spec_group.split(","):
+        if spec:
+          state_symbols.append(parse_state_symbol(spec))
+    return PrintFilter(states, extreme, state_symbols)
 
   def should_print(self, sim: DirectSimulator) -> bool:
-    return self.should_print_state(sim) and self.should_print_loc(sim)
+    return self.should_print_state(sim) and self.should_print_loc(sim) and self.should_print_state_symbol(sim)
 
   def should_print_state(self, sim: DirectSimulator) -> bool:
     if not self.states:
@@ -54,6 +70,11 @@ class PrintFilter:
     if "r" in self.extreme and sim.tape.pos_rightmost() == sim.tape.position:
       return True
     return False
+
+  def should_print_state_symbol(self, sim: DirectSimulator) -> bool:
+    if not self.state_symbols:
+      return True
+    return (sim.state, sim.cur_symbol()) in self.state_symbols
 
 
 def print_tape(sim: DirectSimulator, args) -> None:
@@ -81,7 +102,8 @@ def print_tape(sim: DirectSimulator, args) -> None:
 
 
 def run_visual(sim: DirectSimulator, filter: PrintFilter, args):
-  print_tape(sim, args)
+  if filter.should_print(sim):
+    print_tape(sim, args)
 
   while not sim.halted:
     sim.step()
@@ -151,8 +173,22 @@ def main():
     "Uppercase letters may be used for states as well. "
     "May be combined, ex: lrBC",
   )
+  parser.add_argument(
+    "--only",
+    "-o",
+    action="append",
+    default=[],
+    metavar="STATE_SYMBOL",
+    help="Only print configs with the specified state,symbol combo (ex: A3). "
+    "May be repeated or comma-separated (ex: A3,B2).",
+  )
 
   args = parser.parse_args()
+
+  try:
+    filter = PrintFilter.parse(args.print_filter, args.only)
+  except ValueError as e:
+    parser.error(str(e))
 
   tm = IO.get_tm(args.tm)
   sim = DirectSimulator(tm)
@@ -176,8 +212,6 @@ def main():
   for i, symb in enumerate(right):
     # Write right half of tape so that the leftmost symbol is at location 0.
     sim.tape.write(symb, i)
-
-  filter = PrintFilter.parse(args.print_filter)
 
   run_visual(sim, filter, args=args)
   sys.stdout.flush()

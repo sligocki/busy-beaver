@@ -79,6 +79,13 @@ def add_option_group(parser):
 
 def setup_macromachine(base_tm, options, tm_record):
   """Finds block size (if needed) and wraps the TM in Macro Machine(s)."""
+  if getattr(options, "dynamic_blocks", False):
+    max_bs = getattr(options, "dynamic_max_block_size", 8)
+    machine = Turing_Machine.Variable_Block_Macro_Machine(base_tm, max_block_size=max_bs)
+    if getattr(options, "backsymbol", True):
+      machine = Turing_Machine.Backsymbol_Macro_Machine(machine)
+    return machine, 1
+
   # If no explicit block-size given, use heuristics to find one.
   block_size = getattr(options, "block_size", None)
   if not block_size:

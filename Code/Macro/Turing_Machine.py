@@ -35,6 +35,13 @@ def add_option_group(parser):
     default=True,
     help="Turn OFF backsymbol macro machine.",
   )
+  group.add_option(
+    "--dynamic-max-block-size",
+    type=int,
+    default=8,
+    metavar="SIZE",
+    help="Maximum block length for dynamic block size tape encoding (-F dynamic-blocks). [Default: %default]",
+  )
 
   parser.add_option_group(group)
 
@@ -565,6 +572,84 @@ class Block_Macro_Machine(Macro_Machine):
       return trans.replace(symbol_out=symbol_out, state_out=state_out)
     else:
       return trans.replace(symbol_out=Block_Symbol(trans.symbol_out))
+
+
+class Variable_Block_Macro_Machine(Macro_Machine):
+  """A derivative Turing Machine that simulates variable-length Block_Symbol blocks."""
+
+  MAX_TTABLE_CELLS = 100000
+
+  def __init__(self, base_machine, max_block_size: int = 8):
+    assert max_block_size > 0, max_block_size
+    self.max_block_size = max_block_size
+    self.base_machine = base_machine
+    self.num_states = base_machine.num_states
+    self.num_symbols = base_machine.num_symbols
+    self.trans_table = {}
+    self.init_dir = base_machine.init_dir
+    self.init_symbol = Block_Symbol((base_machine.init_symbol,))
+    self.init_state = base_machine.init_state
+    self.max_cells = Variable_Block_Macro_Machine.MAX_TTABLE_CELLS
+    self.time_limit = base_machine.time_limit
+    self.num_eval_loops = 0
+
+  @property
+  def total_eval_loops(self) -> int:
+    return self.num_eval_loops + self.base_machine.total_eval_loops
+
+  def eval_symbol(self, macro_symbol):
+    return sum(map(self.base_machine.eval_symbol, macro_symbol))
+
+  def eval_state(self, state):
+    return self.base_machine.eval_state(state)
+
+  def list_base_states(self):
+    return self.base_machine.list_base_states()
+
+  def get_trans_object(self, *args, loop_budget=None) -> Transition:
+    if args not in self.trans_table:
+      if len(self.trans_table) >= self.max_cells:
+        self.trans_table.clear()
+      trans = self.eval_trans(*args, loop_budget=loop_budget)
+      if trans.condition not in (OVER_LOOPS, TIME_OUT):
+        self.trans_table[args] = trans
+      return trans
+    return self.trans_table[args]
+
+  def eval_trans(self, macro_symbol_in, macro_state_in, macro_dir_in, loop_budget=None):
+    if macro_dir_in == RIGHT:
+      pos = 0
+    else:
+      assert macro_dir_in == LEFT, macro_dir_in
+      pos = len(macro_symbol_in) - 1
+
+    trans, eval_loops = sim_limited(
+      self.base_machine,
+      state=macro_state_in,
+      dir=macro_dir_in,
+      start_tape=macro_symbol_in,
+      pos=pos,
+      loop_budget=loop_budget,
+    )
+    self.num_eval_loops += eval_loops
+
+    if trans.condition != RUNNING:
+      pos = trans.condition_details[-1] if trans.condition_details else pos
+      symbol_out = Tape_Head_Symbol(trans.symbol_out, trans.state_out, trans.dir_out, pos)
+      state_out = Hidden_State()
+      return trans.replace(symbol_out=symbol_out, state_out=state_out)
+    else:
+      return trans.replace(symbol_out=Block_Symbol(trans.symbol_out))
+
+
+def variable_block_max_size(machine) -> int | None:
+  """Return `max_block_size` if `machine` wraps a Variable_Block_Macro_Machine, else None."""
+  cur = machine
+  while cur is not None:
+    if isinstance(cur, Variable_Block_Macro_Machine):
+      return cur.max_block_size
+    cur = getattr(cur, "base_machine", None)
+  return None
 
 
 @total_ordering

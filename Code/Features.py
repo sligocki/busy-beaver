@@ -83,6 +83,13 @@ FEATURES: tuple[FeatureSpec, ...] = (
     requires_prover=True,
   ),
   FeatureSpec(
+    name="dynamic_blocks",
+    stage=FeatureStage.EXPERIMENTAL,
+    default=False,
+    help="Use dynamic variable-length block tape encoding instead of a fixed block size.",
+    requires_prover=False,
+  ),
+  FeatureSpec(
     name="only_record_configs",
     stage=FeatureStage.EXPERIMENTAL,
     default=False,

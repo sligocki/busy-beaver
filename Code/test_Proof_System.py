@@ -1518,8 +1518,8 @@ class ProofSystemTest(unittest.TestCase):
       was_rec = sim._last_step_was_record
       prev_len = len(sim.prover.past_configs)
       sim.step()
-      macro_size = sim.tape.get_macro_size()
-      self.assertFalse(sim._cur_span > macro_size or macro_size > sim._cur_span)
+      base_size = sim.tape.get_base_size()
+      self.assertFalse(sim._cur_span > base_size or base_size > sim._cur_span)
       # A non-record step must never grow past_configs (can only stay equal or clear if a rule applied).
       if not was_rec:
         self.assertLessEqual(len(sim.prover.past_configs), prev_len)

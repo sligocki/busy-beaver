@@ -280,7 +280,10 @@ def run_single_tm(
   base_tm.time_limit = time_limit
 
   machine = base_tm
-  if block_size != 1:
+  if getattr(options, "dynamic_blocks", False):
+    max_bs = getattr(options, "dynamic_max_block_size", 8)
+    machine = Turing_Machine.Variable_Block_Macro_Machine(machine, max_block_size=max_bs)
+  elif block_size != 1:
     machine = Turing_Machine.Block_Macro_Machine(machine, block_size)
   if options.backsymbol:
     machine = Turing_Machine.Backsymbol_Macro_Machine(machine)

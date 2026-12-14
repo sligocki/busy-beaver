@@ -28,7 +28,7 @@ from Algebraic_Expression import (
   substitute,
   variables,
 )
-from Macro import Rule_Func, Simulator, Tape, Turing_Machine
+from Macro import Dynamic_Tape, Rule_Func, Simulator, Tape, Turing_Machine
 from Macro.Turing_Machine import LEFT, RIGHT
 from NatExpr import ConstInt, NatExpr, is_const
 
@@ -805,6 +805,18 @@ def _splice_limited_half_tape(save_prefix, rule_tail, dist):
   return save_prefix + norm_tail, dist
 
 
+def _normalize_tape_half(tape, half_tape, dir):
+  if isinstance(tape, Dynamic_Tape.Dynamic_Tape):
+    return tape.normalize_half_tape(half_tape, dir)
+  return _normalize_half_tape(half_tape)
+
+
+def _splice_tape_half(tape, save_prefix, rule_tail, dist, dir):
+  if isinstance(tape, Dynamic_Tape.Dynamic_Tape):
+    return tape.splice_limited_half_tape(save_prefix, rule_tail, dist, dir)
+  return _splice_limited_half_tape(save_prefix, rule_tail, dist)
+
+
 # TODO: Try out some other stripped_configs
 def _slice_tape_tail(seq, dist):
   """Return the last `dist` elements of `seq` (handling dist == 0 safely)."""
@@ -1421,7 +1433,8 @@ class Proof_System:
     checked_nums: dict[int, object] = {}
     while gen_sim.num_loops < delta_loop:
       block = gen_sim.tape.get_top_block()
-      while ae.min_val(block._num) <= 0:
+      min_allowed = 1 if Dynamic_Tape.is_packed_multi_block(gen_sim.tape, block.symbol) else 0
+      while ae.min_val(block._num) <= min_allowed:
         # This corresponds to a block which looks like (abc)^(n+0).
         # With --exp-const-blocks (enabled by default), try forcing n = 0 by pinning the block
         # as constant from the start and reproving so any resulting block merges happen in sync.
@@ -1699,11 +1712,14 @@ class Proof_System:
           var_list.append(x)
           mod_list.append(m)
           if m == 1:
-            if min_val[x] < init_count:
-              allow_zero = self.zero_exponents_end
+            if Dynamic_Tape.is_packed_multi_block(initial_tape, init_block.symbol):
+              req_min = init_count - min_val[x] + 2
             else:
-              allow_zero = self.zero_exponents_start and can_start_at_zero.get(x, False)
-            req_min = init_count - min_val[x] + (0 if allow_zero else 1)
+              if min_val[x] < init_count:
+                allow_zero = self.zero_exponents_end
+              else:
+                allow_zero = self.zero_exponents_start and can_start_at_zero.get(x, False)
+              req_min = init_count - min_val[x] + (0 if allow_zero else 1)
             if req_min > init_count and x in init_var_pos:
               new_const_blocks.add(init_var_pos[x])
             min_list.append(req_min)
@@ -1711,11 +1727,14 @@ class Proof_System:
             # TODO: Make nicer.
             assignment[x] = init_block.num - 2 * init_count
           else:
-            if min_val[x] < init_count // m:
-              allow_zero = self.zero_exponents_end
+            if Dynamic_Tape.is_packed_multi_block(initial_tape, init_block.symbol):
+              shift = min_val_strict[x] - 1
             else:
-              allow_zero = self.zero_exponents_start and can_start_at_zero.get(x, False)
-            shift = min_val[x] if allow_zero else min_val_strict[x]
+              if min_val[x] < init_count // m:
+                allow_zero = self.zero_exponents_end
+              else:
+                allow_zero = self.zero_exponents_start and can_start_at_zero.get(x, False)
+              shift = min_val[x] if allow_zero else min_val_strict[x]
             if shift < 0 and x in init_var_pos:
               new_const_blocks.add(init_var_pos[x])
             req_min = init_count - m * shift
@@ -1823,20 +1842,26 @@ class Proof_System:
               self.last_prove_fail_reason = "Unbounded negative min_val"
               return None
             if m == 1:
-              if min_val[x] < init_count:
-                allow_zero = self.zero_exponents_end
+              if Dynamic_Tape.is_packed_multi_block(initial_tape, init_block.symbol):
+                offset = 2
               else:
-                allow_zero = self.zero_exponents_start and can_start_at_zero.get(x, False)
-              offset = 0 if allow_zero else 1
+                if min_val[x] < init_count:
+                  allow_zero = self.zero_exponents_end
+                else:
+                  allow_zero = self.zero_exponents_start and can_start_at_zero.get(x, False)
+                offset = 0 if allow_zero else 1
               if min_val[x] - offset < 0 and x in init_var_pos:
                 new_const_blocks.add(init_var_pos[x])
               new_value = VariableToExpression(x) - min_val[x] + offset
             else:
-              if min_val[x] < init_count // m:
-                allow_zero = self.zero_exponents_end
+              if Dynamic_Tape.is_packed_multi_block(initial_tape, init_block.symbol):
+                shift = min_val_strict[x] - 1
               else:
-                allow_zero = self.zero_exponents_start and can_start_at_zero.get(x, False)
-              shift = min_val[x] if allow_zero else min_val_strict[x]
+                if min_val[x] < init_count // m:
+                  allow_zero = self.zero_exponents_end
+                else:
+                  allow_zero = self.zero_exponents_start and can_start_at_zero.get(x, False)
+                shift = min_val[x] if allow_zero else min_val_strict[x]
               if shift < 0 and x in init_var_pos:
                 new_const_blocks.add(init_var_pos[x])
               new_value = VariableToExpression(x) - shift
@@ -1962,8 +1987,8 @@ class Proof_System:
         sentinel = type(tight_tape.tape[dir][0])(-1, tight_tape.tape[dir][0].num)
         tight_tape.tape[dir] = [sentinel] + tight_tape.tape[dir][save_len[dir] :]
         expected_tape.tape[dir] = [sentinel.copy()] + expected_tape.tape[dir][save_len[dir] :]
-      tight_tape.tape[dir] = _normalize_half_tape(tight_tape.tape[dir])
-      expected_tape.tape[dir] = _normalize_half_tape(expected_tape.tape[dir])
+      tight_tape.tape[dir] = _normalize_tape_half(tight_tape, tight_tape.tape[dir], dir)
+      expected_tape.tape[dir] = _normalize_tape_half(expected_tape, expected_tape.tape[dir], dir)
 
     if self.verbose:
       print()
@@ -2058,11 +2083,11 @@ class Proof_System:
       if prover_result.condition == APPLY_RULE:
         # If we are applying this rule, add back on the saved part of the
         # tape that was not part of this limited rule.
-        prover_result.new_tape.tape[0], prover_result.left_dist = _splice_limited_half_tape(
-          save_left, prover_result.new_tape.tape[0], eff_left_dist
+        prover_result.new_tape.tape[0], prover_result.left_dist = _splice_tape_half(
+          prover_result.new_tape, save_left, prover_result.new_tape.tape[0], eff_left_dist, 0
         )
-        prover_result.new_tape.tape[1], prover_result.right_dist = _splice_limited_half_tape(
-          save_right, prover_result.new_tape.tape[1], eff_right_dist
+        prover_result.new_tape.tape[1], prover_result.right_dist = _splice_tape_half(
+          prover_result.new_tape, save_right, prover_result.new_tape.tape[1], eff_right_dist, 1
         )
       return success, (prover_result, large_delta)
 
@@ -2298,7 +2323,7 @@ class Proof_System:
                 raise
           if isinstance(return_block.num, Algebraic_Expression) and return_block.num.is_const:
             return_block.num = return_block.num.const
-      return_tape.tape[dir] = _normalize_half_tape(return_tape.tape[dir])
+      return_tape.tape[dir] = _normalize_tape_half(return_tape, return_tape.tape[dir], dir)
 
     ## Return the pertinent info
     if self.verbose:
@@ -2443,7 +2468,7 @@ class Proof_System:
       elif rule.func_list[i]:
         new_block.num = rule.func_list[i].apply_rep(new_block.num, num_reps)
     for dir in range(2):
-      new_tape.tape[dir] = _normalize_half_tape(new_tape.tape[dir])
+      new_tape.tape[dir] = _normalize_tape_half(new_tape, new_tape.tape[dir], dir)
 
     if self.verbose:
       self.print_this("++ Iterated rule applied ++")
