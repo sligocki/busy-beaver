@@ -2541,13 +2541,55 @@ def _try_always_ge(a, b):
     return False
 
 
+def _floor_div_const(c, coef):
+  """Return exact or safe lower-bound floor(c / coef) for constant coef > 1."""
+  if isinstance(c, float) and math.isinf(c):
+    return c
+  coef_int = Exp_Int.try_eval(coef)
+  if coef_int is not None:
+    return c // coef_int
+  # coef is a large ExpInt (> 1) that cannot be evaluated as int.
+  # Callers only compare the result against min_val[x] <= 2**20.
+  max_q = 2**20
+  try:
+    if c >= 0:
+      if c < coef:
+        return 0
+      if c >= coef * max_q:
+        return max_q
+      lo, hi = 1, max_q
+      while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if coef * mid <= c:
+          lo = mid
+        else:
+          hi = mid - 1
+      return lo
+    else:
+      neg_c = -c
+      if neg_c <= coef:
+        return -1
+      if neg_c > coef * max_q:
+        return -math.inf
+      lo, hi = 1, max_q
+      while lo < hi:
+        mid = (lo + hi) // 2
+        if coef * mid >= neg_c:
+          hi = mid
+        else:
+          lo = mid + 1
+      return -lo
+  except (Exp_Int.ExpIntException, TypeError):
+    return -math.inf
+
+
 def _ae_min_for_var(expr, x, delta=0):
   """Effective min_val of `x` needed for `expr + delta >= 0`, accounting for linear coefs > 1."""
   c = ae.min_val(expr) + delta
   if len(expr.terms) == 1 and len(expr.terms[0].vars) == 1:
     vp = expr.terms[0].vars[0]
     if vp.var == x and vp.pow == 1 and is_const(expr.terms[0].coef) and expr.terms[0].coef > 1:
-      return c // expr.terms[0].coef
+      return _floor_div_const(c, expr.terms[0].coef)
   return c
 
 

@@ -107,6 +107,8 @@ def _struct_hash(x) -> int:
   """Lightweight structural hash consistent with struct_eq (used for fast rejection & bucketing)."""
   t = type(x)
   if t is ExpInt or t is ExpTerm:
+    if x._eval_val is not None:
+      return hash(x._eval_val)
     return x._shash
   if t is int:
     return hash(x)
@@ -147,16 +149,18 @@ def struct_eq(a, b) -> bool:
   """Test for structural equality (not math equality)."""
   if a is b:
     return True
-  ta = type(a)
-  tb = type(b)
-  if ta is ExpInt and tb is ExpInt and a._shash != b._shash:
-    return False
-  if ta is ExpTerm and tb is ExpTerm and a._shash != b._shash:
+  if _struct_hash(a) != _struct_hash(b):
     return False
   stack = [(a, b)]
   while stack:
     x, y = stack.pop()
     if x is y:
+      continue
+    vx = try_eval(x)
+    vy = try_eval(y)
+    if vx is not None or vy is not None:
+      if vx != vy:
+        return False
       continue
     tx = type(x)
     ty = type(y)
@@ -927,6 +931,47 @@ class ExpInt(NatExpr):
         neg_terms = [term for term in self.terms if term.sign < 0]
         max_pos_term = _max_exp_term(pos_terms) if pos_terms else None
         max_neg_term = _max_exp_term(neg_terms) if neg_terms else None
+        max_term = (
+          max_pos_term
+          if max_neg_term is None
+          else (
+            max_neg_term
+            if max_pos_term is None
+            else (
+              max_pos_term if max_pos_term.uparrow_size_approx >= max_neg_term.uparrow_size_approx else max_neg_term
+            )
+          )
+        )
+        # If self.const is large enough to rival or exceed the largest ExpTerm
+        # (which can happen when a term has exponent >= EXP_THRESHOLD but small
+        # enough that const, e.g. from 2^(EXP_THRESHOLD - 1), is comparable),
+        # evaluate the exact integer value so sign and size are accurate.
+        max_u = max_term.uparrow_size_approx
+        if (
+          self.const != 0
+          and max_u[0] == 2
+          and type(max_u[1]) is int
+          and max_u[1] == 1
+          and self.const.bit_length() * 0.30103 + 10 >= max_u[2]
+          and all(t._eval_val is not None or try_eval(t.exponent) is not None for t in self.terms)
+        ):
+          exact_sum = self.const
+          for term in self.terms:
+            if term._eval_val is not None:
+              exact_sum += term._eval_val
+            else:
+              exact_sum += term.coef * (term.base ** try_eval(term.exponent))
+          value = exact_sum // self.denom
+          self._eval_val = value
+          self.sign = (value > 0) - (value < 0)
+          abs_val = abs(value)
+          if abs_val.bit_length() < EXP_THRESHOLD:
+            self.uparrow_size_approx = (2, 0, abs_val)
+          else:
+            self.uparrow_size_approx = (2, 1, math.log10(abs_val))
+          self._uparrow_size_approx = self.uparrow_size_approx
+          return
+
         if max_pos_term is None:
           self._uparrow_size_approx = max_neg_term.uparrow_size_approx
           self.sign = -1
@@ -1082,24 +1127,29 @@ class ExpInt(NatExpr):
       if other_val == 0:
         return self
       if self.denom == 1 and self.is_const and self._eval_val is None and type(other_val) is int:
-        res = ExpInt.__new__(ExpInt)
-        res.terms = self.terms
-        res.const = self.const + other_val
-        res.denom = 1
-        res.depth = self.depth
-        res.is_const = True
-        res._eval_val = None
-        res.uparrow_size_approx = self.uparrow_size_approx
-        res._uparrow_size_approx = self._uparrow_size_approx
-        res.sign = self.sign
-        res.bases = self.bases
-        res.base = self.base
-        res.rec_num_terms = self.rec_num_terms
-        res.var_levels = self.var_levels
-        res._shape_hash = self._shape_hash
-        res._terms_shash = self._terms_shash
-        res._shash = hash(("EI", res.const, 1, self._terms_shash))
-        return res
+        new_const = self.const + other_val
+        u = self._uparrow_size_approx
+        if (
+          u[0] > 2 or type(u[1]) is not int or u[1] >= 2 or (u[1] == 1 and new_const.bit_length() * 0.30103 + 10 < u[2])
+        ):
+          res = ExpInt.__new__(ExpInt)
+          res.terms = self.terms
+          res.const = new_const
+          res.denom = 1
+          res.depth = self.depth
+          res.is_const = True
+          res._eval_val = None
+          res.uparrow_size_approx = self.uparrow_size_approx
+          res._uparrow_size_approx = self._uparrow_size_approx
+          res.sign = self.sign
+          res.bases = self.bases
+          res.base = self.base
+          res.rec_num_terms = self.rec_num_terms
+          res.var_levels = self.var_levels
+          res._shape_hash = self._shape_hash
+          res._terms_shash = self._terms_shash
+          res._shash = hash(("EI", res.const, 1, self._terms_shash))
+          return res
       return ExpInt(
         terms=self.terms,
         const=self.const + other_val * self.denom,
@@ -1192,6 +1242,16 @@ class ExpInt(NatExpr):
   # compare as neither < nor >, which can cause min(a, b) in rule application to
   # pick the larger value and produce negative block counts.
   def _cmp_other(self, other) -> int:
+    if isinstance(other, (int, ConstInt)):
+      ov = other.val if isinstance(other, ConstInt) else other
+      if self._eval_val is not None:
+        return (self._eval_val > ov) - (self._eval_val < ov)
+      u = self._uparrow_size_approx
+      if u[0] == 2 and type(u[1]) is int and u[1] == 1 and ov.bit_length() * 0.30103 + 10 >= u[2]:
+        try:
+          return sign(self - ov)
+        except ExpIntException:
+          pass
     c = cmp_expr(self, other)
     if c != 0:
       return c
@@ -1214,10 +1274,15 @@ class ExpInt(NatExpr):
     if not self.is_const:
       return False
     if isinstance(other, (int, float, ConstInt)):
+      ov = other.val if isinstance(other, ConstInt) else other
       val = try_eval(self)
-      if val is None:
-        return False
-      return val == (other.val if isinstance(other, ConstInt) else other)
+      if val is not None:
+        return val == ov
+      if isinstance(ov, int):
+        u = self._uparrow_size_approx
+        if u[0] == 2 and type(u[1]) is int and u[1] == 1 and ov.bit_length() * 0.30103 + 10 >= u[2]:
+          return self._cmp_other(ov) == 0
+      return False
     if isinstance(other, ExpInt):
       if not other.is_const:
         return False

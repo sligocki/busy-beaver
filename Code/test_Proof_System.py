@@ -2612,6 +2612,25 @@ class ModBlocksTest(unittest.TestCase):
     sim.loop_run(5_000)
     self.assertNotEqual(sim.op_state, Turing_Machine.HALT)
 
+  def test_ae_min_for_var_expint_coef(self):
+    # Regression test (2x6_bm12_threw_exception.pb): _ae_min_for_var previously raised
+    # TypeError: unsupported operand type(s) for //: 'int' and 'ExpInt'.
+    import math
+    import Exp_Int
+
+    x = Algebraic_Expression.Variable()
+    xe = Algebraic_Expression.VariableToExpression(x)
+    big_coef = Exp_Int.exp_int(2, 1013)
+    big_val = 2**1013
+
+    self.assertEqual(Proof_System._ae_min_for_var(big_coef * xe + 0, x), 0)
+    self.assertEqual(Proof_System._ae_min_for_var(big_coef * xe + (big_val - 1), x), 0)
+    self.assertEqual(Proof_System._ae_min_for_var(big_coef * xe + (big_val + 5), x), 1)
+    self.assertEqual(Proof_System._ae_min_for_var(big_coef * xe + (3 * big_val + 7), x), 3)
+    self.assertEqual(Proof_System._ae_min_for_var(big_coef * xe + (-1), x), -1)
+    self.assertEqual(Proof_System._ae_min_for_var(big_coef * xe + (-big_val - 1), x), -2)
+    self.assertEqual(Proof_System._floor_div_const(-math.inf, big_coef), -math.inf)
+
 
 if __name__ == "__main__":
   unittest.main()

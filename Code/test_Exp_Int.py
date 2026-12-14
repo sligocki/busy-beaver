@@ -686,6 +686,40 @@ class ExpIntTest(unittest.TestCase):
     sub_val = t_sym.substitute({x: 4})
     self.assertEqual(Exp_Int.try_eval(sub_val), 3 * (2**5))
 
+  def test_large_const_dominates_negative_exp_term(self):
+    # Regression test (4x3_bm2_unknown_threw_exception.pb): a large int const (>= 2^EXP_THRESHOLD)
+    # added to a negative ExpTerm like -7 * 2^1000 must evaluate with the correct positive sign.
+    neg_term = -7 * exp_int(2, 1000)
+    big_const = 13 * (2**1000)
+    direct = Exp_Int.ExpInt([Exp_Int.ExpTerm(2, -7, 1000)], const=big_const, denom=1)
+    self.assertEqual(direct.sign, 1)
+    self.assertTrue(direct > 2**20)
+    self.assertEqual(Exp_Int.try_eval(direct), 6 * (2**1000))
+
+    via_add = neg_term + big_const
+    self.assertEqual(via_add.sign, 1)
+    self.assertTrue(via_add > 2**20)
+    self.assertEqual(Exp_Int.try_eval(via_add), 6 * (2**1000))
+
+    # Exact cancellation to 0
+    zero = neg_term + 7 * (2**1000)
+    self.assertEqual(zero.sign, 0)
+    self.assertEqual(Exp_Int.try_eval(zero), 0)
+    self.assertEqual(zero, 0)
+
+  def test_struct_eq_and_sign_with_evaluable_expint_exponent(self):
+    # Regression test (4x3_bm2_unknown_threw_exception.pb & 2x6_bm12_threw_exception.pb):
+    # 2^(2 + 2^10) and 2^1026 have equal evaluable exponents and must cancel inside towers.
+    e_formula = exp_int(2, 2 + exp_int(2, 10))
+    e_int = exp_int(2, 1026)
+    self.assertTrue(Exp_Int.struct_eq(e_formula, e_int))
+    self.assertEqual(Exp_Int._struct_hash(e_formula), Exp_Int._struct_hash(e_int))
+
+    t_pos = exp_int(2, 1 + exp_int(2, 2 + e_formula))
+    t_neg = exp_int(2, exp_int(2, 2 + e_int))
+    diff = t_pos - t_neg
+    self.assertEqual(diff.sign, 1)
+
 
 if __name__ == "__main__":
   unittest.main()
