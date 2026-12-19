@@ -443,7 +443,7 @@ def _const_exp_diff(e1, e2) -> int | None:
   if (v1 is None) != (v2 is None):
     return None
   if type(e1) is ExpInt and type(e2) is ExpInt:
-    if e1._shape_hash != e2._shape_hash or len(e1.terms) != len(e2.terms) or e1.bases != e2.bases:
+    if e1._shape_hash != e2._shape_hash or len(e1.terms) != len(e2.terms) or e1.base != e2.base:
       return None
     if e1.denom == e2.denom:
       if e1._terms_shash == e2._terms_shash and all(struct_eq(t1, t2) for t1, t2 in zip(e1.terms, e2.terms)):
@@ -1142,7 +1142,6 @@ class ExpInt(NatExpr):
           res.uparrow_size_approx = self.uparrow_size_approx
           res._uparrow_size_approx = self._uparrow_size_approx
           res.sign = self.sign
-          res.bases = self.bases
           res.base = self.base
           res.rec_num_terms = self.rec_num_terms
           res.var_levels = self.var_levels
@@ -1324,9 +1323,7 @@ class ExpInt(NatExpr):
       res.uparrow_size_approx = self.uparrow_size_approx
       res._uparrow_size_approx = self._uparrow_size_approx
       res.sign = -self.sign
-      res.bases = self.bases
       res.base = self.base
-      res.rec_num_terms = self.rec_num_terms
       res.var_levels = self.var_levels
       res._shape_hash = self._shape_hash
       res._terms_shash = hash(tuple(t._shash for t in res.terms))
