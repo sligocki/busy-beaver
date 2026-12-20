@@ -70,16 +70,8 @@ def categorize(infilenames, outdir):
 
 
 def split_unknown(infilenames: list[Path], outdir: Path) -> None:
-  reasons = [
-    "over_loops",
-    "over_tape",
-    "over_time",
-    "over_steps_in_macro",
-    "threw_exception",
-    "over_expression_too_complex",
-  ]
   with contextlib.ExitStack() as stack:
-    out = {reason: stack.enter_context(IO.Proto.Writer(outdir / f"unknown_{reason}.pb")) for reason in reasons}
+    out = {}
     num_written = 0
     for infilename in infilenames:
       with IO.Proto.Reader(infilename) as reader:
