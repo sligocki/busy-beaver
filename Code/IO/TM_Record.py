@@ -3,6 +3,7 @@ import re
 import sys
 
 import IO
+from IO.Common import TMParseError
 import io_pb2
 import TM_Enum
 from Macro import Turing_Machine
@@ -22,14 +23,17 @@ TRANS_RE = re.compile(r"([0-9]+)([LRS])([A-Z]+)|(---)")
 
 def parse_tm(line: str) -> Turing_Machine.Simple_Machine:
   """Read transition table given a standard text representation."""
-  assert " " not in line, f"Invalid TM format: {line}"
+  stripped = line.strip()
+  if not stripped or any(c.isspace() for c in stripped):
+    raise TMParseError(f"Invalid TM format: '{line}'")
   quints = []
-  rows = line.strip().split("_")
+  rows = stripped.split("_")
   num_states = len(rows)
   max_symbol = 0
   for state_in, row in enumerate(rows):
     matches = list(TRANS_RE.finditer(row))
-    assert "".join(m.group(0) for m in matches) == row, f"Invalid row syntax: '{row}' - {line}"
+    if not matches or "".join(m.group(0) for m in matches) != row:
+      raise TMParseError(f"Invalid row syntax: '{row}' in '{line}'")
     for symbol_in, match in enumerate(matches):
       max_symbol = max(max_symbol, symbol_in)
       if match.group(4) != "---":
@@ -38,10 +42,12 @@ def parse_tm(line: str) -> Turing_Machine.Simple_Machine:
         state_out = str_to_state(match.group(3))
         if state_out >= num_states:
           state_out = -1
-        assert symbol_out >= 0, f"'{match.group(0)}' - {line}"
-        assert dir_out in [0, 1, 2], f"'{match.group(0)}' - {line}"
-        assert state_out >= -1, f"'{match.group(0)}' - {line}"
+        if symbol_out < 0 or dir_out not in [0, 1, 2] or state_out < -1:
+          raise TMParseError(f"Invalid transition: '{match.group(0)}' in '{line}'")
         quints.append((state_in, symbol_in, symbol_out, dir_out, state_out))
+  for _, _, symbol_out, _, _ in quints:
+    if symbol_out > max_symbol:
+      raise TMParseError(f"Output symbol {symbol_out} out of range (max symbol {max_symbol}) in '{line}'")
   return Turing_Machine.tm_from_quintuples(quints, states=list(range(num_states)), symbols=list(range(max_symbol + 1)))
 
 

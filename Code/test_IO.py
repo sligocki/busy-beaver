@@ -180,6 +180,31 @@ class IOTest(unittest.TestCase):
         "over_expression_too_complex",
       )
 
+  def test_parse_tm_errors(self):
+    for bad in ["1", "", "   ", "1RB---_", "1RB--- 1LB---", "5RB---_------"]:
+      with self.assertRaises(IO.TMParseError):
+        parse_tm(bad)
+
+  def test_stdtext_reader_parse_error_message(self):
+    bad_line = (
+      "1    1RB---_1LC0RE_1LD0LC_1RB1LF_1RB0RG_1LC1LA_0LD1RB"
+      "    steps=256803066709652198164657135976    nonzeros=290879086092468"
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+      inpath = Path(tmpdir) / "halters_exact_steps.txt"
+      inpath.write_text(f"1RB---_1LB0LB\n{bad_line}\n")
+
+      with IO.StdText.Reader(inpath) as reader:
+        first = reader.read_record()
+        self.assertEqual(first.tm().ttable_str(), "1RB---_1LB0LB")
+        with self.assertRaises(IO.TMParseError) as ctx:
+          reader.read_record()
+
+      msg = str(ctx.exception)
+      self.assertIn("halters_exact_steps.txt line 2", msg)
+      self.assertIn(bad_line, msg)
+      self.assertIn("Standard TM text format", msg)
+
 
 if __name__ == "__main__":
   unittest.main()

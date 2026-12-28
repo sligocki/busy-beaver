@@ -6,6 +6,7 @@ Convert a data file from text format to protobuf or vice-versa.
 import argparse
 import math
 from pathlib import Path
+import sys
 
 import IO
 
@@ -133,13 +134,17 @@ def main():
 
   print(f"Converting from {args.informat} to {args.outformat}")
   num_records = 0
-  with get_writer(args.outformat, args.outfile, args) as writer:
-    with get_reader(args.informat, args.infile, args) as reader:
-      for tm_record in reader:
-        num_records += 1
-        writer.write_record(tm_record)
-        if num_records >= args.num_tms:
-          break
+  try:
+    with get_writer(args.outformat, args.outfile, args) as writer:
+      with get_reader(args.informat, args.infile, args) as reader:
+        for tm_record in reader:
+          num_records += 1
+          writer.write_record(tm_record)
+          if num_records >= args.num_tms:
+            break
+  except IO.TMParseError as e:
+    print(e, file=sys.stderr)
+    sys.exit(1)
 
   print(f"Done: Converted {num_records:_} records")
 

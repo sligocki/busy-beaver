@@ -17,7 +17,7 @@ import Halting_Lib
 import io_pb2
 import TM_Enum
 from IO import TM_Record
-from IO.Common import RecordLocateError, open_file
+from IO.Common import RecordLocateError, TMParseError, open_file
 from Macro import Turing_Machine
 
 inf_reason2str = {
@@ -81,6 +81,7 @@ class Reader:
   def __init__(self, dest: Path | str | TextIO):
     self.infilename: Path | None
     self.infile: TextIO | None
+    self.line_num = 0
     if isinstance(dest, (Path, str)):
       self.infilename = Path(dest)
       self.infile = None
@@ -98,16 +99,32 @@ class Reader:
       self.infile.close()
 
   def read_record(self) -> TM_Record:
-    line = self.infile.readline()
-    line = line.strip()
+    raw_line = self.infile.readline()
+    if not raw_line:
+      return None
+    self.line_num += 1
+    line = raw_line.strip()
     if line:
-      tm = parse_tm(line.split()[0])
+      try:
+        tm = parse_tm(line.split()[0])
+      except TMParseError as e:
+        location = f"{self.infilename} line {self.line_num}" if self.infilename else f"line {self.line_num}"
+        raise TMParseError(
+          f"Error parsing TM at {location}:\n"
+          f"  {line}\n"
+          f"Details: {e}\n"
+          f"Expected Standard TM text format (e.g. 1RB1LC_1RC1RB_1RD0LE_1LA1LD_1RZ0LA), "
+          f"with the TM as the first whitespace-separated token on each line.\n"
+          f"See: http://discuss.bbchallenge.org/t/standard-tm-text-format/60/28"
+        ) from e
       tm_enum = TM_Enum.TM_Enum(tm, allow_no_halt=False)
       tm_record = TM_Record.TM_Record(tm_enum=tm_enum)
       return tm_record
 
   def skip_record(self) -> bool:
     line = self.infile.readline()
+    if line:
+      self.line_num += 1
     return line != ""
 
   def __iter__(self):

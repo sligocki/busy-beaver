@@ -403,18 +403,22 @@ def main(args, pipeline=None):
   if os.path.exists(options.outfilename) and not options.force:
     parser.error("Output file already exits. Delete or use --force")
 
-  with IO.Proto.Writer(options.outfilename) as writer:
-    ## Enumerate machines
-    enumerator = Enumerator(options, stack, writer, pout, pipeline=pipeline)
+  try:
+    with IO.Proto.Writer(options.outfilename) as writer:
+      ## Enumerate machines
+      enumerator = Enumerator(options, stack, writer, pout, pipeline=pipeline)
 
-    # Push input TMs one at a time so we don't blow up memory if there are a
-    # lot of input machines.
-    for tm_record in enum_initial_tms(options):
-      stack.push_job(tm_record)
-      enumerator.continue_enum()
+      # Push input TMs one at a time so we don't blow up memory if there are a
+      # lot of input machines.
+      for tm_record in enum_initial_tms(options):
+        stack.push_job(tm_record)
+        enumerator.continue_enum()
 
-    # Done
-    enumerator.save()
+      # Done
+      enumerator.save()
+  except IO.TMParseError as e:
+    print(e, file=sys.stderr)
+    sys.exit(1)
 
 
 if __name__ == "__main__":

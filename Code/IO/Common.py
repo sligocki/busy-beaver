@@ -9,6 +9,11 @@ class RecordLocateError(Exception):
   pass
 
 
+# Error for being unable to parse a TM (e.g. invalid standard text format).
+class TMParseError(ValueError):
+  pass
+
+
 class ZipTextFileWrapper(io.TextIOBase):
   """Wrapper around a TextIOWrapper and its parent ZipFile so closing closes both."""
 

@@ -113,6 +113,36 @@ class GoldTest(unittest.TestCase):
     self.assertEqual(enumerator.num_halt, 0)
     self.assertEqual(tm_record.ttable_str(), ttable)
 
+  def test_invalid_infile_prints_friendly_error_without_traceback(self):
+    bad_line = (
+      "1    1RB---_1LC0RE_1LD0LC_1RB1LF_1RB0RG_1LC1LA_0LD1RB"
+      "    steps=256803066709652198164657135976    nonzeros=290879086092468"
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+      infile = os.path.join(tmpdir, "halters_exact_steps.txt")
+      outfile = os.path.join(tmpdir, "out.pb")
+      with open(infile, "w") as f:
+        f.write(bad_line + "\n")
+
+      proc = subprocess.run(
+        [
+          sys.executable,
+          os.path.join(os.path.dirname(__file__), "Enumerate.py"),
+          "--infile",
+          infile,
+          "--outfile",
+          outfile,
+        ],
+        capture_output=True,
+        text=True,
+      )
+
+      self.assertEqual(proc.returncode, 1)
+      self.assertNotIn("Traceback", proc.stderr)
+      self.assertIn("line 1", proc.stderr)
+      self.assertIn(bad_line, proc.stderr)
+      self.assertIn("Standard TM text format", proc.stderr)
+
 
 if __name__ == "__main__":
   if "--regold" in sys.argv:
