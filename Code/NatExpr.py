@@ -438,6 +438,11 @@ class NatExpr:
       exp = math.log10(top) if height == 0 else top
       return f"~ 10^{exp:_.1f}"
 
+    if height >= 10**10:
+      if isinstance(height, float) and not math.isinf(height):
+        height = int(height)
+      return f"~ 10^^{approx_str(height)}"
+
     while top >= 1:
       top = math.log10(top)
       height += 1

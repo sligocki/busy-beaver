@@ -464,6 +464,14 @@ class MacroSimulatorTest(unittest.TestCase):
 
     huge_tet = FakeHuge((2, 19_063_993_712_465, 10.0))
     self.assertEqual(short_approx_str(huge_tet), "~10↑↑10^13.3")
+    self.assertEqual(huge_tet.approx_str(), "~ 10^^~ 10^13.3")
+
+    overflow_tet = FakeHuge((2, 10**400, 10.0))
+    self.assertEqual(short_approx_str(overflow_tet), "~10↑↑10^400.0")
+    self.assertEqual(overflow_tet.approx_str(), "~ 10^^~ 10^400.0")
+
+    float_tet = FakeHuge((2, 1e15, 10.0))
+    self.assertEqual(float_tet.approx_str(), "~ 10^^~ 10^15.0")
 
     bi = BigInterval(Knuth10(1000, 0, 0, 1), Knuth10(1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
     self.assertEqual(short_approx_str(bi), "10↑¹⁰ ...")
