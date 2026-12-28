@@ -4,7 +4,8 @@ import math
 
 from Algebraic_Expression import Expression, Variable, VariableToExpression, div, min_val, substitute, variables
 from Big_Interval import BigInterval, Knuth10
-from Exp_Int import ExpInt, ExpTerm, is_simple, sign, struct_eq, try_eval, uparrow_size_approx
+import Exp_Int
+from Exp_Int import ExpInt, ExpTerm, exp_int_depth, is_simple, sign, struct_eq, try_eval, uparrow_size_approx
 from Math import carmichael
 from NatExpr import _EMPTY_VAR_LEVELS, ConstInt, NatExpr, cmp_expr, expr_str, get_var_levels, is_const, to_BigInterval
 
@@ -424,6 +425,9 @@ class Iterated_Expression(NatExpr):
     expr_vars = variables(self.step_expr)
     assert expr_vars.issubset({self.var}), f"step_expr {self.step_expr} contains other variables: {expr_vars}"
     self.var_levels = self._compute_var_levels()
+    self.depth = max(exp_int_depth(self.step_expr), exp_int_depth(self.start_val), exp_int_depth(self.num_reps)) + 1
+    if self.depth > Exp_Int.MAX_DEPTH:
+      raise IteratedExprGaveUp(f"Too many layers of Iterated_Expression: {self.depth}")
 
   def _compute_var_levels(self) -> dict:
     if self.is_const:
@@ -443,6 +447,8 @@ class Iterated_Expression(NatExpr):
     self.__dict__.update(state)
     self.is_const = is_const(self.start_val) and is_const(self.num_reps)
     self.var_levels = self._compute_var_levels()
+    if "depth" not in self.__dict__:
+      self.depth = max(exp_int_depth(self.step_expr), exp_int_depth(self.start_val), exp_int_depth(self.num_reps)) + 1
 
   def _str_tokens(self):
     return (f"((λ{self.var} → ", self.step_expr, ")^(", self.num_reps, ") (", self.start_val, "))")
@@ -1437,6 +1443,15 @@ class Iterated_Math(NatExpr):
     self.const = actual_const
     self.is_const = all(is_const(t.it_expr) and is_const(t.coef) for t in self.terms) and is_const(self.const)
     self.var_levels = self._compute_var_levels()
+    self.depth = max(
+      (max(exp_int_depth(t.it_expr), exp_int_depth(t.coef)) for t in self.terms),
+      default=0,
+    )
+    const_depth = exp_int_depth(self.const)
+    if const_depth > self.depth:
+      self.depth = const_depth
+    if self.depth > Exp_Int.MAX_DEPTH:
+      raise IteratedExprGaveUp(f"Too many layers of Iterated_Math: {self.depth}")
 
   def _compute_var_levels(self) -> dict:
     if self.is_const:
@@ -1457,6 +1472,14 @@ class Iterated_Math(NatExpr):
       self.terms = [Iterated_Term(it_expr, coef)] if it_expr is not None and coef != 0 else []
     self.is_const = all(is_const(t.it_expr) and is_const(t.coef) for t in self.terms) and is_const(self.const)
     self.var_levels = self._compute_var_levels()
+    if "depth" not in self.__dict__:
+      self.depth = max(
+        (max(exp_int_depth(t.it_expr), exp_int_depth(t.coef)) for t in self.terms),
+        default=0,
+      )
+      const_depth = exp_int_depth(self.const)
+      if const_depth > self.depth:
+        self.depth = const_depth
 
   @property
   def it_expr(self):

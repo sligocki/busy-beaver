@@ -242,12 +242,12 @@ def sign(x) -> int:
 
 
 def exp_int_depth(x) -> int:
-  if isinstance(x, ExpInt):
-    return x.depth
-  elif isinstance(x, Expression):
+  if isinstance(x, Expression):
     return max((exp_int_depth(y) for y in x.scalars()), default=0)
-  else:
-    return 0
+  d = getattr(x, "depth", None)
+  if d is not None:
+    return d
+  return 0
 
 
 class ExpTerm:

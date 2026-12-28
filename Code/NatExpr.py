@@ -404,50 +404,86 @@ class NatExpr:
     return self
 
   def approx_str(self) -> str:
-    if not self.is_const:
-      return str(self)
+    prefixes: list[str] = []
+    cur = self
+    while True:
+      if cur is None:
+        tail = "N/A"
+        break
+      if isinstance(cur, BigInterval):
+        tail = cur.approx_str()
+        break
+      if type(cur).__name__ == "Variable":
+        tail = str(cur)
+        break
+      if not isinstance(cur, NatExpr):
+        cur = NatExpr.wrap(cur)
+      if type(cur) is ConstInt:
+        if cur.val < 10**10:
+          tail = f"{cur.val:_}"
+          break
+      elif cur.is_inf:
+        tail = "inf"
+        break
+      elif not cur.is_const:
+        tail = str(cur)
+        break
 
-    val = self.uparrow_size_approx
-    if val[0] >= 4:
-      return f"~ 10 ↑^{val[0]} {approx_str(val[1])}"
-    elif val[0] > 2:
-      arrows = "↑" * val[0]
-      return f"~ 10 {arrows} {approx_str(val[1])}"
+      val = cur.uparrow_size_approx
+      if val[0] >= 4:
+        prefixes.append(f"~ 10 ↑^{val[0]} ")
+        cur = val[1]
+        continue
+      elif val[0] > 2:
+        arrows = "↑" * val[0]
+        prefixes.append(f"~ 10 {arrows} ")
+        cur = val[1]
+        continue
 
-    assert val[0] == 2, val
-    height, top = val[1], val[2]
+      assert val[0] == 2, val
+      height, top = val[1], val[2]
 
-    if not isinstance(height, (int, float)):
-      if height == 0:
-        return f"{top}"
-      elif height == 1:
-        return f"~ 10^{top}"
-      else:
-        height = approx_str(height)
-        return f"~ 10^^{height}"
+      if not isinstance(height, (int, float)):
+        if height == 0:
+          tail = f"{top}"
+          break
+        elif height == 1:
+          tail = f"~ 10^{top}"
+          break
+        else:
+          prefixes.append("~ 10^^")
+          cur = height
+          continue
 
-    # Compute "fractional heights"
-    assert top > 0, val
-    if height == 0 and top < 10**10:
-      val_int = self.try_eval()
-      return f"{val_int:_}" if val_int is not None else str(self)
-    while top >= 10**10:
-      top = math.log10(top)
-      height += 1
-    if height <= 1:
-      exp = math.log10(top) if height == 0 else top
-      return f"~ 10^{exp:_.1f}"
+      # Compute "fractional heights"
+      assert top > 0, val
+      if height == 0 and top < 10**10:
+        val_int = cur.try_eval()
+        tail = f"{val_int:_}" if val_int is not None else str(cur)
+        break
+      while top >= 10**10:
+        top = math.log10(top)
+        height += 1
+      if height <= 1:
+        exp = math.log10(top) if height == 0 else top
+        tail = f"~ 10^{exp:_.1f}"
+        break
 
-    if height >= 10**10:
-      if isinstance(height, float) and not math.isinf(height):
-        height = int(height)
-      return f"~ 10^^{approx_str(height)}"
+      if height >= 10**10:
+        if isinstance(height, float) and not math.isinf(height):
+          height = int(height)
+        prefixes.append("~ 10^^")
+        cur = height
+        continue
 
-    while top >= 1:
-      top = math.log10(top)
-      height += 1
-    height = height - 1 + top
-    return f"~ 10^^{height:_.1f}"
+      while top >= 1:
+        top = math.log10(top)
+        height += 1
+      height = height - 1 + top
+      tail = f"~ 10^^{height:_.1f}"
+      break
+
+    return "".join(prefixes) + tail if prefixes else tail
 
   def to_BigInterval(self, env=None):
     raise NotImplementedError(f"to_BigInterval not implemented for {type(self)}")

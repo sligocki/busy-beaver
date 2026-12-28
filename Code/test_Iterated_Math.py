@@ -488,6 +488,48 @@ class TestIteratedMath(unittest.TestCase):
     im2 = im1 + Iterated_Math(it_dbl, const=0, coef=1)
     self.assertIn(im2.it_expr, (it_sub, it_dbl))
 
+  def test_max_depth_and_approx_str_stack_safety(self):
+    import sys
+    import Exp_Int
+
+    step = exp_int(2, self.expr_x)
+    # Unified depth across Iterated_Expression and ExpInt
+    orig_max_depth = Exp_Int.MAX_DEPTH
+    try:
+      Exp_Int.MAX_DEPTH = 10
+      val = 2
+      # step has depth 1, so first Iterated_Expression has depth 2
+      val = Iterated_Expression(step, self.x, 2, val)
+      self.assertEqual(val.depth, 2)
+      # Wrapping in ExpInt increments depth by 1
+      val = exp_int(2, val)
+      self.assertEqual(val.depth, 3)
+      # Nesting Iterated_Expression up to MAX_DEPTH succeeds, then raises IteratedExprGaveUp
+      for expected_depth in range(4, 11):
+        val = Iterated_Expression(step, self.x, 2, val)
+        self.assertEqual(val.depth, expected_depth)
+      with self.assertRaises(IteratedExprGaveUp):
+        Iterated_Expression(step, self.x, 2, val)
+      # Wrapping depth-10 Iterated_Expression in ExpInt raises ExpIntGaveUp
+      with self.assertRaises(Exp_Int.ExpIntGaveUp):
+        exp_int(2, val)
+    finally:
+      Exp_Int.MAX_DEPTH = orig_max_depth
+
+    # approx_str is iterative and safe when nesting depth exceeds recursion limit
+    cur = 10
+    for _ in range(250):
+      cur = Iterated_Expression(step, self.x, 2, cur)
+      _ = cur.uparrow_size_approx
+    old_limit = sys.getrecursionlimit()
+    try:
+      sys.setrecursionlimit(200)
+      s = cur.approx_str()
+      self.assertTrue(s.startswith("~ 10^^~ 10^^"))
+      self.assertEqual(s.count("~ 10^^"), 250)
+    finally:
+      sys.setrecursionlimit(old_limit)
+
 
 if __name__ == "__main__":
   unittest.main()

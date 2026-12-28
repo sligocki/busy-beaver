@@ -251,17 +251,19 @@ class ExpIntTest(unittest.TestCase):
     # Mirror the alternating ExpInt <-> Iterated_Math <-> Iterated_Expression
     # chain from deep iterated proofs (exceeds default/10k recursion limits when
     # walked recursively via substitute).
-    cur = expr_n + 3
-    for _ in range(900):
-      it = Iterated_Expression(step, v, 2, cur)
-      cur = -3 + exp_int(2, exp_int(2, 2 * it + 12))
-
-    self.assertFalse(cur.is_const)
-    self.assertEqual(variables(cur), {n_var})
-    self.assertEqual(min_val(cur), cur.min_val())
-
+    orig_max_depth = Exp_Int.MAX_DEPTH
     old_limit = sys.getrecursionlimit()
     try:
+      Exp_Int.MAX_DEPTH = 3000
+      cur = expr_n + 3
+      for _ in range(900):
+        it = Iterated_Expression(step, v, 2, cur)
+        cur = -3 + exp_int(2, exp_int(2, 2 * it + 12))
+
+      self.assertFalse(cur.is_const)
+      self.assertEqual(variables(cur), {n_var})
+      self.assertEqual(min_val(cur), cur.min_val())
+
       sys.setrecursionlimit(200)
       sub_var = substitute(cur, {n_var: VariableToExpression(y_var) + 1})
       self.assertEqual(variables(sub_var), {y_var})
@@ -273,6 +275,7 @@ class ExpIntTest(unittest.TestCase):
       self.assertFalse(sub_const < 100)
     finally:
       sys.setrecursionlimit(old_limit)
+      Exp_Int.MAX_DEPTH = orig_max_depth
 
   def test_branching_dag_nonconst_substitute_and_exact_int_div(self):
     from fractions import Fraction
